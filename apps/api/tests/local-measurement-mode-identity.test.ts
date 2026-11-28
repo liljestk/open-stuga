@@ -72,6 +72,32 @@ describe("staged SQLite measurement mode identity", () => {
     }
   });
 
+  it("selects the verified identity before pagination and thermal quality filtering", () => {
+    const database = new ClimateDatabase(":memory:");
+    try {
+      const { sample } = samples(database);
+      prepareMeasurementModeIdentity(database.db);
+      const latest = { ...sample, timestamp: "2026-01-20T09:00:00.000Z", value: 25, quality: "stale" as const };
+      database.insertMeasurementSamples([latest]);
+      database.db.prepare(`INSERT INTO measurement_samples
+        (sensor_id,metric,timestamp,source,value,canonical_unit,quality) VALUES (?, ?, ?, ?, 31, ?, 'good')`)
+        .run(latest.sensorId, latest.metric, latest.timestamp, latest.source, latest.canonicalUnit);
+      const query = { sensorIds: [sample.sensorId], metrics: [sample.metric], from: sample.timestamp, to: latest.timestamp };
+      expect(database.getLatestMeasurementSample(sample.sensorId, sample.metric)).toEqual(latest);
+      expect(database.measurementWindow(query).map(({ value }) => value)).toEqual([19, 25]);
+      expect(database.measurementWindow({ ...query, dataMode: "live" })).toEqual([latest]);
+      const page = database.measurementWindowPage(query.sensorIds, query.metrics, query.from, query.to, 1);
+      expect(page.samples).toEqual([latest]);
+      expect(database.measurementWindowPage(query.sensorIds, query.metrics, query.from, query.to, 1, page.next)
+        .samples.map(({ value }) => value)).toEqual([19]);
+      expect(database.measurementHistoryBucketed({ ...query, sensorId: sample.sensorId, metric: sample.metric, bucketSeconds: 3600 })
+        .map(({ value }) => value)).toEqual([19, 25]);
+      expect(database.thermalTemperatureHistory({ ...query, sensorId: sample.sensorId }).map(({ value }) => value)).toEqual([19]);
+    } finally {
+      database.close();
+    }
+  });
+
   it("rolls the rebuild back if an existing measurement reference is broken", () => {
     const database = new ClimateDatabase(":memory:");
     try {

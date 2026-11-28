@@ -127,8 +127,12 @@ marks, triggers, indexes and alert references. The bulk importer can rehearse
 the same identities in a staging Timescale archive, retaining both payloads
 and requiring exact matches by key and mode on resume and verification.
 The archive writer detects the prepared key and keeps queued writes and
-checkpoint replay scoped by mode. The coordinated cutover still requires
-compatibility query support and rebuilt aggregates.
+checkpoint replay scoped by mode. On prepared stores, compatibility history
+and sensor detail reads prefer the verified row on a shared key and retain
+unclassified rows that have no verified counterpart. Selection precedes
+pagination, quality filters and query-time bucketing. Prepared archive history
+charts use raw buckets until compatibility aggregates have been rebuilt.
+The coordinated cutover still requires aggregate migration and validation.
 
 Still to implement:
 

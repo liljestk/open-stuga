@@ -5,6 +5,7 @@ import { ClimateDataValidationError } from "../support/validation-errors.js";
 import { measurementSampleFromRow } from "../support/row-mappers.js";
 import { registerDatabaseMethods } from "../core.js";
 import { MEASUREMENT_MODE_IDENTITY_MARKER } from "../migrations/measurement-mode-identity.js";
+import { sqliteMeasurementReadSource } from "../measurement-read-source.js";
 import type { LocalBucketQuery } from "../../timeseries/local-telemetry-worker-thread.js";
 import type { MeasurementHistoryBucketedMultiQuery, MeasurementWindowQuery, ThermalHistoryWindowQuery, MeasurementCoverageRecord } from "../../timeseries/types.js";
 import { compareCodeUnits } from "../../text-order.js";
@@ -156,7 +157,7 @@ registerDatabaseMethods({
         FROM sensors s JOIN houses AS house ON house.id = s.house_id
         CROSS JOIN measurement_definitions definition
         JOIN measurement_samples ms ON ms.id = (
-          SELECT latest.id FROM measurement_samples latest
+          SELECT latest.id FROM ${sqliteMeasurementReadSource(this.db)} latest
           WHERE latest.sensor_id = s.id AND latest.metric = definition.id
           ORDER BY latest.timestamp DESC, latest.id DESC LIMIT 1
         )
@@ -168,7 +169,7 @@ registerDatabaseMethods({
   getLatestMeasurementSample(sensorId: string, metric: string): MeasurementSample | null {
       if (!this.getSensor(sensorId)) return null;
       const row = this.db.prepare(`SELECT sensor_id, metric, value, canonical_unit, timestamp, source, quality
-        FROM measurement_samples WHERE sensor_id = ? AND metric = ? ORDER BY timestamp DESC, id DESC LIMIT 1`)
+        FROM ${sqliteMeasurementReadSource(this.db)} WHERE sensor_id = ? AND metric = ? ORDER BY timestamp DESC, id DESC LIMIT 1`)
         .get(sensorId, metric) as unknown as MeasurementSampleRow | undefined;
       return row ? measurementSampleFromRow(row) : null;
     },
@@ -180,7 +181,7 @@ registerDatabaseMethods({
     ): MeasurementSample | null {
       if (!this.getSensor(sensorId)) return null;
       const row = this.db.prepare(`SELECT sensor_id, metric, value, canonical_unit, timestamp, source, quality
-        FROM measurement_samples WHERE sensor_id = ? AND metric = ? AND source = ? AND timestamp <= ?
+        FROM ${sqliteMeasurementReadSource(this.db)} WHERE sensor_id = ? AND metric = ? AND source = ? AND timestamp <= ?
         ORDER BY timestamp DESC, id DESC LIMIT 1`)
         .get(sensorId, metric, source, timestamp) as unknown as MeasurementSampleRow | undefined;
       return row ? measurementSampleFromRow(row) : null;
@@ -202,7 +203,7 @@ registerDatabaseMethods({
       parameters.push(limit);
       const rows = this.db.prepare(`SELECT sensor_id, metric, value, canonical_unit, timestamp, source, quality FROM (
         SELECT id, sensor_id, metric, value, canonical_unit, timestamp, source, quality
-        FROM measurement_samples WHERE sensor_id = ? AND metric = ? AND timestamp >= ? AND timestamp <= ?
+        FROM ${sqliteMeasurementReadSource(this.db)} WHERE sensor_id = ? AND metric = ? AND timestamp >= ? AND timestamp <= ?
           ${cursor}
         ORDER BY timestamp DESC, source DESC, id DESC LIMIT ?
       ) ORDER BY timestamp ASC, source ASC, id ASC`).all(...parameters) as unknown as MeasurementSampleRow[];
@@ -225,7 +226,7 @@ registerDatabaseMethods({
       const modeParameters = dataMode === undefined ? [] : [dataMode];
       const rows = this.db.prepare(`SELECT sensor_id, metric, value, canonical_unit, timestamp, source, quality FROM (
         SELECT id, sensor_id, metric, value, canonical_unit, timestamp, source, quality
-        FROM measurement_samples
+        FROM ${sqliteMeasurementReadSource(this.db, dataMode)}
         WHERE sensor_id IN (${sensorPlaceholders}) AND metric IN (${metricPlaceholders})
           AND timestamp >= ? AND timestamp <= ?
           ${modeFilter}
@@ -258,7 +259,7 @@ registerDatabaseMethods({
       const cursorClause = before ? "AND (timestamp, id) < (?, ?)" : "";
       const cursorParameters = before ? [before.timestamp, before.id] : [];
       const rows = this.db.prepare(`SELECT id, sensor_id, metric, value, canonical_unit, timestamp, source, quality
-        FROM measurement_samples
+        FROM ${sqliteMeasurementReadSource(this.db)}
         WHERE sensor_id IN (${sensorPlaceholders}) AND metric IN (${metricPlaceholders})
           AND timestamp >= ? AND timestamp <= ? ${cursorClause}
         ORDER BY timestamp DESC, id DESC LIMIT ?`)
@@ -306,12 +307,13 @@ registerDatabaseMethods({
     }: LocalBucketQuery): MeasurementSample[] {
       if (!this.getSensor(sensorId)) return [];
       const sourceFilter = excludeSynthetic ? "AND source NOT IN ('mock', 'replay')" : "";
+      const measurements = sqliteMeasurementReadSource(this.db);
       // An exclusive upper bound lets chunked callers tile a long window into
       // adjacent statements without counting a boundary row twice.
       const rows = this.db.prepare(`WITH source_rows AS (
           SELECT timestamp,
             CAST(CAST(strftime('%s', timestamp) AS INTEGER) / ? AS INTEGER) * ? AS bucket_epoch, value
-          FROM measurement_samples
+          FROM ${measurements}
           WHERE sensor_id = ? AND metric = ? AND timestamp >= ? AND timestamp ${toExclusive ? "<" : "<="} ?
             ${sourceFilter}
         ), recent_buckets AS (
@@ -326,7 +328,7 @@ registerDatabaseMethods({
         -- Resolve only the returned buckets' provenance through the existing
         -- sensor/metric/timestamp index, without ranking every dense sample.
         JOIN measurement_samples AS latest ON latest.id = (
-          SELECT id FROM measurement_samples
+          SELECT id FROM ${measurements}
           WHERE sensor_id = ? AND metric = ? AND timestamp = recent_buckets.latest_at
             ${sourceFilter}
           ORDER BY source DESC, id DESC LIMIT 1
@@ -367,7 +369,7 @@ registerDatabaseMethods({
       const rows = this.db.prepare(`WITH source_rows AS (
           SELECT id, sensor_id, metric, value, canonical_unit, timestamp, source, quality,
             CAST(CAST(strftime('%s', timestamp) AS INTEGER) / ? AS INTEGER) * ? AS bucket_epoch
-          FROM measurement_samples
+          FROM ${sqliteMeasurementReadSource(this.db)}
           WHERE sensor_id IN (${sensorPlaceholders}) AND metric IN (${metricPlaceholders})
             AND timestamp >= ? AND timestamp <= ?
         ), bucket_stats AS (
@@ -434,7 +436,7 @@ registerDatabaseMethods({
         ? [sensorId, before.timestamp, before.id, limit + 1]
         : [sensorId, limit + 1];
       const rows = this.db.prepare(`SELECT id, sensor_id, metric, value, canonical_unit, timestamp, source, quality
-        FROM measurement_samples WHERE sensor_id = ? ${cursorClause}
+        FROM ${sqliteMeasurementReadSource(this.db)} WHERE sensor_id = ? ${cursorClause}
         ORDER BY timestamp DESC, id DESC LIMIT ?`).all(...parameters) as unknown as (MeasurementSampleRow & { id: number })[];
       const hasMore = rows.length > limit;
       const page = rows.slice(0, limit);
@@ -468,7 +470,7 @@ registerDatabaseMethods({
             source,
             quality,
             CASE quality WHEN 'estimated' THEN 0.25 ELSE 1.0 END AS sample_weight
-          FROM measurement_samples
+          FROM ${sqliteMeasurementReadSource(this.db)}
           WHERE sensor_id = ? AND metric = 'temperature' AND timestamp >= ? AND timestamp <= ?
             AND quality <> 'stale' AND source <> 'replay'
         ), recent_buckets AS (
@@ -528,7 +530,7 @@ registerDatabaseMethods({
             source,
             quality,
             CASE quality WHEN 'estimated' THEN 0.25 ELSE 1.0 END AS sample_weight
-          FROM measurement_samples
+          FROM ${sqliteMeasurementReadSource(this.db)}
           WHERE sensor_id = ? AND metric IN ('temperature', 'humidity')
             AND timestamp >= ? AND timestamp <= ?
             AND quality <> 'stale' AND source <> 'replay'

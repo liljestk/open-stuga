@@ -32,8 +32,9 @@ function syntheticFilter(excludeSynthetic: boolean, alias = ""): string {
 export function rawBucketedHistorySql(schema: string, options: {
   excludeSynthetic: boolean;
   includeMetadata: boolean;
+  measurements?: string;
 }): string {
-  const measurements = qualifiedName(schema, "measurement_samples");
+  const measurements = options.measurements ?? qualifiedName(schema, "measurement_samples");
   const filter = syntheticFilter(options.excludeSynthetic);
   // Chart DTOs do not expose metadata. Avoid decompressing that wide column
   // for every historical row just to discard the returned latest payloads.

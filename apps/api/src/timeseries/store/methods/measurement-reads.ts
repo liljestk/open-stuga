@@ -7,6 +7,7 @@ import { measurementBucketFromRow, measurementFromRow } from "../support/row-map
 import { positiveInteger, timestamp } from "../support/query-values.js";
 import { registerTimeseriesStoreMethods, timeseriesStoreState, type TimeseriesStoreInternals } from "../core.js";
 import { aggregateBucketedHistorySql, bucketedHistoryBase, rawBucketedHistorySql } from "../measurement-history-bucketed-sql.js";
+import { archiveMeasurementReadSource, hasModeScopedMeasurementIdentity } from "../measurement-identity.js";
 
 interface MeasurementGapRow {
   started_at: string | Date;
@@ -61,7 +62,7 @@ registerTimeseriesStoreMethods({
     ): Promise<MeasurementSampleRecord | null> {
       const result = await this.__query<MeasurementRow>(`SELECT sensor_id, metric, value, canonical_unit,
           observed_at, source, quality, metadata
-        FROM ${qualifiedName(this.schema, "measurement_samples")}
+        FROM ${await archiveMeasurementReadSource(this, control)}
         WHERE sensor_id = $1 AND metric = $2
         ORDER BY observed_at DESC, ingested_at DESC, source DESC
         LIMIT 1`, [sensorId, metric], control);
@@ -81,7 +82,7 @@ registerTimeseriesStoreMethods({
       }
       const result = await this.__query<MeasurementRow>(`SELECT DISTINCT ON (sensor_id, metric)
           sensor_id, metric, value, canonical_unit, observed_at, source, quality, metadata
-        FROM ${qualifiedName(this.schema, "measurement_samples")}
+        FROM ${await archiveMeasurementReadSource(this, filter)}
         ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
         ORDER BY sensor_id, metric, observed_at DESC, ingested_at DESC, source DESC`, values, filter);
       return result.rows.map(measurementFromRow);
@@ -99,7 +100,7 @@ registerTimeseriesStoreMethods({
           observed_at, source, quality, metadata
         FROM (
           SELECT sensor_id, metric, value, canonical_unit, observed_at, source, quality, metadata, ingested_at
-          FROM ${qualifiedName(this.schema, "measurement_samples")}
+          FROM ${await archiveMeasurementReadSource(this, query)}
           WHERE sensor_id = $1 AND metric = $2 AND observed_at >= $3::TIMESTAMPTZ AND observed_at <= $4::TIMESTAMPTZ
             ${cursor}
           ORDER BY observed_at DESC, source DESC
@@ -121,7 +122,7 @@ registerTimeseriesStoreMethods({
       // Chart reads skip metadata, so they can merge the continuous aggregates
       // instead of grouping every raw sample in a 30-day or yearly window.
       const base = query.includeMetadata === false ? bucketedHistoryBase(query.bucketSeconds) : null;
-      if (base && await this.__analyticsAggregateReadable(base, query)) {
+      if (base && !await hasModeScopedMeasurementIdentity(this, query) && await this.__analyticsAggregateReadable(base, query)) {
         const result = await this.__query<MeasurementRow>(
           aggregateBucketedHistorySql(this.schema, base, { excludeSynthetic }),
           [...values, MEASUREMENT_ANALYTICS_BUCKETS[base].interval],
@@ -132,6 +133,7 @@ registerTimeseriesStoreMethods({
       const result = await this.__query<MeasurementRow>(rawBucketedHistorySql(this.schema, {
         excludeSynthetic,
         includeMetadata: query.includeMetadata !== false,
+        measurements: await archiveMeasurementReadSource(this, query),
       }), values, query);
       return result.rows.map(measurementFromRow);
     },
@@ -155,7 +157,7 @@ registerTimeseriesStoreMethods({
       }
       const result = await this.__query<MeasurementGapRow>(`WITH ordered AS (
           SELECT observed_at, LAG(observed_at) OVER (ORDER BY observed_at) AS previous_observed_at
-          FROM ${qualifiedName(this.schema, "measurement_samples")}
+          FROM ${await archiveMeasurementReadSource(this, query)}
           WHERE sensor_id = $1 AND metric = $2 AND source = $3 AND quality = 'good'
             AND observed_at >= $4::TIMESTAMPTZ AND observed_at <= $5::TIMESTAMPTZ
         )
@@ -302,11 +304,12 @@ registerTimeseriesStoreMethods({
       const modeColumn = verified ? ", data_mode, recorded_at" : "";
       const modeFilter = verified ? "AND data_mode = $6" : "";
       const modeParameters = query.dataMode === undefined ? [] : [query.dataMode];
+      const measurements = verified ? qualifiedName(this.schema, "measurement_samples") : await archiveMeasurementReadSource(this, query);
       const result = await this.__query<MeasurementRow>(`SELECT sensor_id, metric, value, canonical_unit,
           observed_at, source, quality, metadata${modeColumn}
         FROM (
           SELECT sensor_id, metric, value, canonical_unit, observed_at, source, quality, metadata${modeColumn}
-          FROM ${qualifiedName(this.schema, "measurement_samples")}
+          FROM ${measurements}
           WHERE sensor_id = ANY($1::TEXT[]) AND metric = ANY($2::TEXT[])
             AND observed_at >= $3::TIMESTAMPTZ AND observed_at <= $4::TIMESTAMPTZ
             ${modeFilter}

@@ -1,4 +1,4 @@
-import { qualifiedName } from "../../schema.js";
+import { archiveMeasurementReadSource } from "../measurement-identity.js";
 import type { MeasurementBoundaryQuery, MeasurementSampleRecord } from "../../types.js";
 import { registerTimeseriesStoreMethods, type TimeseriesStoreInternals } from "../core.js";
 import { measurementFromRow } from "../support/row-mappers.js";
@@ -16,7 +16,7 @@ declare module "../core.js" {
 
 registerTimeseriesStoreMethods({
   async measurementBoundarySamples(this: TimeseriesStoreInternals, query: MeasurementBoundaryQuery) {
-    const samples = qualifiedName(this.schema, "measurement_samples");
+    const samples = await archiveMeasurementReadSource(this, query);
     const result = await this.__query<MeasurementRow>(`WITH predecessor AS (
         SELECT observed_at FROM ${samples}
         WHERE sensor_id = $1 AND metric = $2 AND observed_at < $3::TIMESTAMPTZ

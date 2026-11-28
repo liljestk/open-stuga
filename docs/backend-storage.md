@@ -388,9 +388,12 @@ node scripts/migrate-telemetry-to-timescale.mjs --source ./backup/measurement-mo
 The archive writer detects the prepared key from the database catalog. Queued
 writes and checkpoint replay can update each identity independently. Restart
 the writer after offline schema maintenance so it detects the new key.
-Compatibility aggregate refresh is deferred for this rehearsal. Keep normal
-application reads on the existing archive until the compatibility queries and
-aggregates support the new identity.
+Compatibility history on prepared stores selects a verified measurement ahead
+of an unclassified row with the same measurement key. Unclassified history
+without a verified counterpart remains available through compatibility reads.
+Archive history charts use raw buckets on prepared stores. Compatibility
+aggregate refresh is deferred, so keep production reads on the existing
+archive through this rehearsal.
 
 ## Backup and restore
 

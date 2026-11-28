@@ -1,15 +1,15 @@
 import type { QueryControl } from "../types.js";
+import { qualifiedName } from "../schema.js";
+import { measurementCompatibilityRelation } from "../../telemetry/measurement-compatibility.js";
 import { timeseriesStoreState, type TimeseriesStoreInternals } from "./core.js";
 
-interface MeasurementIdentityQuery {
-  columns: readonly string[];
-  control: QueryControl;
-}
+export const archiveMeasurementKey = ["sensor_id", "metric", "observed_at", "source"];
+export const archiveModeScopedMeasurementKey = [...archiveMeasurementKey, "data_mode"];
 
 /** Detect the maintenance-installed measurement key without scanning any telemetry rows. */
 export async function hasModeScopedMeasurementIdentity(
   store: TimeseriesStoreInternals,
-  { columns, control }: MeasurementIdentityQuery,
+  control: QueryControl,
 ): Promise<boolean> {
   const state = store[timeseriesStoreState];
   if (state.modeScopedMeasurementIdentity !== undefined) return state.modeScopedMeasurementIdentity;
@@ -25,8 +25,14 @@ export async function hasModeScopedMeasurementIdentity(
         FROM unnest(definition.indkey) WITH ORDINALITY key(attnum, position)
         JOIN pg_attribute attribute ON attribute.attrelid = relation.oid AND attribute.attnum = key.attnum
         WHERE key.position <= definition.indnkeyatts ORDER BY key.position) = $2::text[]
-  ) AS scoped`, [store.schema, [...columns]], control);
+  ) AS scoped`, [store.schema, archiveModeScopedMeasurementKey], control);
   const scoped = result.rows[0]?.scoped === true;
   state.modeScopedMeasurementIdentity = scoped;
   return scoped;
+}
+
+export async function archiveMeasurementReadSource(store: TimeseriesStoreInternals, control: QueryControl): Promise<string> {
+  const relation = qualifiedName(store.schema, "measurement_samples");
+  return await hasModeScopedMeasurementIdentity(store, control)
+    ? measurementCompatibilityRelation(relation, "observed_at") : relation;
 }

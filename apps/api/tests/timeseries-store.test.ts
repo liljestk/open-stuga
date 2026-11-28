@@ -110,6 +110,16 @@ describe("TimeseriesStore", () => {
       ]);
       expect(await store.measurementWindow({ sensorIds: [sample.sensorId], metrics: [sample.metric], from: FROM, to: TO, dataMode: "live" }))
         .toMatchObject([{ value: 22, dataMode: "live", recordedAt: TO }]);
+      const later = { ...sample, timestamp: TO, value: 23 };
+      await store.upsertMeasurementSamples([later, { ...sample, value: 30 }]);
+      const query = { sensorId: sample.sensorId, metric: sample.metric, from: FROM, to: TO };
+      expect(await store.measurementHistory({ ...query, limit: 1, before: { timestamp: TO, source: sample.source } }))
+        .toMatchObject([{ timestamp: FROM, value: 22 }]);
+      expect(await store.measurementHistoryBucketed({ ...query, bucketSeconds: 3600, includeMetadata: false }))
+        .toMatchObject([{ timestamp: FROM, value: 22 }, { timestamp: TO, value: 23 }]);
+      await store.upsertMeasurementSamples([{ ...verified, quality: "stale", value: 25 }]);
+      expect(await store.measurementBoundarySamples({ ...query, from: TO, qualities: ["good"] }))
+        .toEqual([]);
       expect(pool.queries.filter(({ text }) => text.includes("pg_index definition"))).toHaveLength(2);
     } finally {
       await database.close();
