@@ -43,7 +43,7 @@ export async function runDryMigration(options) {
   try {
     assertSqliteCheck(database, "quick_check");
     assertSqliteCheck(database, "integrity_check");
-    const inventory = inventoryTelemetrySource(database);
+    const inventory = inventoryTelemetrySource(database, options);
     printInventory(inventory);
     const blockers = sourceBlockers(inventory);
     if (blockers.length > 0) throw new Error(`Migration preflight blocked:\n  - ${blockers.join("\n  - ")}`);
@@ -115,7 +115,7 @@ export async function runMigration(options) {
 
     if (options.verifyOnly) {
       const timescale = await requireTimescaleDestination(client, options.schema);
-      await validateDestinationSchema(client, options.schema);
+      await validateDestinationSchema(client, options);
       manifest.destinationTimescale = {
         ...timescale,
         validatedAt: new Date().toISOString(),
@@ -140,8 +140,8 @@ export async function runMigration(options) {
       console.log("Destination verification passed; no destination changes were made.");
       return manifest;
     }
-    const timescale = await provisionDestination(client, options.schema, options.maintenanceTimeoutMs);
-    await validateDestinationSchema(client, options.schema);
+    const timescale = await provisionDestination(client, options);
+    await validateDestinationSchema(client, options);
     manifest.destinationTimescale = {
       ...timescale,
       maintenanceTimeoutMs: options.maintenanceTimeoutMs,
@@ -155,7 +155,11 @@ export async function runMigration(options) {
       tables: await verifyAllTables(client, database, options, manifest.inventory),
     };
     writeManifest(options.checkpoint, manifest);
-    manifest.aggregateRefresh = {
+    // Compatibility aggregates group by the old identity and would count both rows.
+    manifest.aggregateRefresh = options.measurementModeIdentities ? {
+      status: "deferred",
+      reason: "Compatibility aggregate migration pending",
+    } : {
       status: "passed",
       refreshedAt: new Date().toISOString(),
       aggregates: await ensureAndRefreshMeasurementAggregates(

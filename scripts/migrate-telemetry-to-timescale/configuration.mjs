@@ -128,6 +128,11 @@ export const TARGET_PRIMARY_KEYS = Object.freeze({
   heat_pump_state_history: ["connection_id", "observed_at"],
 });
 
+export function destinationKey(table, { measurementModeIdentities } = {}) {
+  const key = TARGET_PRIMARY_KEYS[table];
+  return table === "measurement_samples" && measurementModeIdentities ? [...key, "data_mode"] : key;
+}
+
 export const TARGET_TABLES = Object.freeze({
   measurement_samples: "measurement_samples",
   readings: "legacy_readings",
@@ -178,6 +183,9 @@ Options:
                            (combine with --verify-only to inspect without writing)
   --stage-measurement-mode-identities
                            Rebuild measurement keys on a new SQLite copy at --snapshot
+  --measurement-mode-identities
+                           Test a bulk transfer and verify full measurement keys including data mode
+                           on a staging archive. Keep the application disconnected from this archive.
   -h, --help               Show this help
 
 Safety and recovery:
@@ -185,6 +193,8 @@ Safety and recovery:
     VACUUM INTO snapshot checked with PRAGMA integrity_check.
   * Batches insert by natural key. A matching destination row can receive
     absent verified lineage; verification rejects conflicting payload or lineage.
+  * Scoped measurement batches use data mode as part of the key. An unclassified
+    measurement is separate, and compatibility aggregate refresh is deferred.
   * Mode-index preparation updates lookup indexes on the named SQLite database
     and archive. An interrupted preparation can be rerun safely.
   * The checkpoint is written after every committed batch. Re-running the same
@@ -248,6 +258,7 @@ export function parseMigrationArgs(argv, env = process.env) {
     verifyOnly: false,
     prepareModeIndexes: false,
     stageMeasurementModeIdentities: false,
+    measurementModeIdentities: false,
     help: false,
     sourceProvided: false,
     snapshotProvided: false,
@@ -259,6 +270,7 @@ export function parseMigrationArgs(argv, env = process.env) {
     else if (argument === "--verify-only") parsed.verifyOnly = true;
     else if (argument === "--prepare-mode-indexes") parsed.prepareModeIndexes = true;
     else if (argument === "--stage-measurement-mode-identities") parsed.stageMeasurementModeIdentities = true;
+    else if (argument === "--measurement-mode-identities") parsed.measurementModeIdentities = true;
     else if (argument === "--source") {
       parsed.source = readValue(argv, index, argument);
       parsed.sourceProvided = true;
@@ -295,6 +307,9 @@ export function parseMigrationArgs(argv, env = process.env) {
     !parsed.snapshotProvided || parsed.prepareModeIndexes || parsed.verifyOnly || parsed.dryRun
     || parsed.checkpoint || parsed.batchSize !== undefined || parsed.postgresUrl
   )) throw new Error("--stage-measurement-mode-identities requires --snapshot and runs as a separate SQLite operation");
+  if (parsed.measurementModeIdentities && (parsed.prepareModeIndexes || parsed.stageMeasurementModeIdentities)) {
+    throw new Error("--measurement-mode-identities applies to bulk transfer, dry runs and destination verification");
+  }
   const sourceValue = parsed.source ?? env.DATABASE_PATH ?? "./data/climate-twin.sqlite";
   if (sourceValue === ":memory:") throw new Error("An in-memory SQLite database cannot be migrated");
   parsed.source = resolve(sourceValue);

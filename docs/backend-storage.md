@@ -371,6 +371,24 @@ node scripts/migrate-telemetry-to-timescale.mjs --source ./data/climate-twin.sql
   --stage-measurement-mode-identities --snapshot ./backup/measurement-mode-staging.sqlite
 ```
 
+### Rehearse mode-scoped archive transfer
+
+Point the migration's PostgreSQL connection at a staging archive. Use the
+prepared SQLite copy as the source and create a fresh transfer snapshot and
+checkpoint. The importer preserves unclassified measurements alongside
+verified measurements and verifies each row by the full key. Resume and
+read-only verification require the same identity option and checkpoint.
+
+```powershell
+node scripts/migrate-telemetry-to-timescale.mjs --source ./backup/measurement-mode-staging.sqlite `
+  --measurement-mode-identities --snapshot ./backup/staging-transfer.sqlite `
+  --checkpoint ./backup/staging-transfer.json
+```
+
+Compatibility aggregate refresh is deferred for this rehearsal. Keep the
+application disconnected from the staging archive until its writer and
+compatibility queries support the new identity.
+
 ## Backup and restore
 
 Back up both authoritative stores. A PostgreSQL dump alone omits control-plane data and integration configuration; a SQLite snapshot alone omits the durable archive. Every backup is sensitive: core SQLite contains authentication/session hashes and household state, assets may reveal the home, and Timescale contains occupancy-adjacent telemetry. Keep sets outside Docker volumes on a protected, encrypted destination and encrypt every off-host copy, whether or not integration secrets are included.

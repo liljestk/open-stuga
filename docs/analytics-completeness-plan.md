@@ -123,8 +123,11 @@ explicit maintenance so startup can avoid scanning historical data.
 The migration service can stage a SQLite copy with mode-scoped measurement
 identities. A verified live sample can coexist with an unclassified row
 sharing the old key. The rebuild preserves row IDs, sequence high-water
-marks, triggers, indexes and alert references. The coordinated cutover still
-requires archive identity migration and compatibility-read validation.
+marks, triggers, indexes and alert references. The bulk importer can rehearse
+the same identities in a staging Timescale archive, retaining both payloads
+and requiring exact matches by key and mode on resume and verification.
+The coordinated cutover still requires archive writer and compatibility query
+support, including rebuilt aggregates.
 
 Still to implement:
 

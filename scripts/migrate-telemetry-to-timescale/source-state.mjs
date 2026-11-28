@@ -40,7 +40,7 @@ export async function acquireTelemetryMigrationLock(client, schema) {
   }
 }
 
-export function inventoryTelemetrySource(database) {
+export function inventoryTelemetrySource(database, { measurementModeIdentities } = {}) {
   registerDestinationTimestampKey(database);
   const result = {};
   for (const [table, specification] of Object.entries(SOURCE_TABLES)) {
@@ -50,7 +50,10 @@ export function inventoryTelemetrySource(database) {
     }
     const columns = database.prepare(`PRAGMA table_info(${quoteSqliteIdentifier(table)})`).all()
       .map(({ name }) => String(name));
+    const scoped = table === "measurement_samples" && measurementModeIdentities;
+    const sourceKey = scoped ? [...specification.keyColumns, "data_mode"] : specification.keyColumns;
     const missingColumns = specification.requiredColumns.filter((column) => !columns.includes(column));
+    if (scoped && !columns.includes("data_mode")) missingColumns.push("data_mode");
     if (missingColumns.length > 0) {
       result[table] = { exists: true, status: "incompatible", columns, missingColumns };
       continue;
@@ -120,8 +123,8 @@ export function inventoryTelemetrySource(database) {
       invalidNumericValues: Number(summary.invalid_numeric_values ?? 0),
       invalidJsonValues: Number(summary.invalid_json_values ?? 0),
       invalidIntervals: Number(summary.invalid_intervals ?? 0),
-      duplicateKeyRows: duplicateKeyRows(database, table, specification.keyColumns, specification.timeColumn),
-      sourceKey: specification.keyColumns,
+      duplicateKeyRows: duplicateKeyRows(database, table, sourceKey, specification.timeColumn),
+      sourceKey,
       ...lineageInventory(summary),
       ...(optionalJsonColumns.length === 0 ? {} : {
         optionalJsonColumns: Object.fromEntries(optionalJsonColumns.map((column) => [

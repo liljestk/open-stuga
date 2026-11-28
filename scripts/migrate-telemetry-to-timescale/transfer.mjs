@@ -27,7 +27,7 @@ import {
   quoteSqliteIdentifier,
 } from ".././sqlite-snapshot-utils.mjs";
 
-import { MANIFEST_VERSION, PREFLIGHT_SEMANTICS_VERSION, SOURCE_LINEAGE, SOURCE_TABLES, TARGET_PRIMARY_KEYS, TARGET_TABLES, TRANSFER_LINEAGE_VERSION, destinationTimestampKey, q } from "./configuration.mjs";
+import { MANIFEST_VERSION, PREFLIGHT_SEMANTICS_VERSION, SOURCE_LINEAGE, SOURCE_TABLES, TARGET_TABLES, TRANSFER_LINEAGE_VERSION, destinationKey, destinationTimestampKey, q } from "./configuration.mjs";
 
 import { finiteNumber } from "./destination-schema.mjs";
 
@@ -319,8 +319,8 @@ export function targetColumns(table) {
   }[table];
 }
 
-export function mutableColumns(table) {
-  const key = new Set(TARGET_PRIMARY_KEYS[table]);
+export function mutableColumns(table, options) {
+  const key = new Set(destinationKey(table, options));
   return targetColumns(table).filter((column) => !key.has(column));
 }
 
@@ -335,20 +335,21 @@ export function targetProjection(table, alias) {
   }).join(", ");
 }
 
-export async function upsertBatch(client, schema, table, payload) {
+export async function upsertBatch(client, table, { schema, measurementModeIdentities, payload }) {
   const columns = targetColumns(table);
+  const key = destinationKey(table, { measurementModeIdentities });
   const sql = `
     INSERT INTO ${q(schema)}.${q(TARGET_TABLES[table])} AS destination (${columns.map(q).join(", ")})
     SELECT ${targetProjection(table, "incoming")}
     FROM jsonb_to_recordset($1::jsonb) AS incoming(${recordDefinition(table)})
-    ON CONFLICT (${TARGET_PRIMARY_KEYS[table].map(q).join(", ")})
-    ${lineageConflictAction(table, payload)}
+    ON CONFLICT (${key.map(q).join(", ")})
+    ${lineageConflictAction(table, { measurementModeIdentities, payload, key })}
   `;
   await client.query(sql, [JSON.stringify(payload)]);
 }
 
-function lineageConflictAction(table, payload) {
-  const columns = SOURCE_LINEAGE[table]?.columns ?? [];
+function lineageConflictAction(table, { measurementModeIdentities, payload, key }) {
+  const columns = (SOURCE_LINEAGE[table]?.columns ?? []).filter((column) => !key.includes(column));
   if (!columns.some((column) => payload.some((row) => row[column] != null))) return "DO NOTHING";
   const assignment = columns.map(q)
     .map((field) => `${field} = coalesce(destination.${field}, excluded.${field})`).join(", ");
@@ -356,13 +357,13 @@ function lineageConflictAction(table, payload) {
     .map((field) => `(destination.${field} IS NULL AND excluded.${field} IS NOT NULL)`).join(" OR ");
   return `DO UPDATE SET ${assignment}
     WHERE (${missing}) AND ${payloadComparison(table, {
-      actual: "destination", expected: "excluded", allowMissingDestinationLineage: true,
+      actual: "destination", expected: "excluded", allowMissingDestinationLineage: true, measurementModeIdentities,
     })}`;
 }
 
-export function payloadComparison(table, { actual = "actual", expected = "expected", allowMissingDestinationLineage = false } = {}) {
+export function payloadComparison(table, { actual = "actual", expected = "expected", allowMissingDestinationLineage = false, measurementModeIdentities } = {}) {
   const lineage = SOURCE_LINEAGE[table]?.columns ?? [];
-  return mutableColumns(table)
+  return mutableColumns(table, { measurementModeIdentities })
     .map((column) => {
       const field = q(column);
       const equal = `${actual}.${field} IS NOT DISTINCT FROM ${expected}.${field}`;
@@ -373,10 +374,11 @@ export function payloadComparison(table, { actual = "actual", expected = "expect
     .join(" AND ");
 }
 
-export async function verifyBatch(client, schema, table, payload) {
+export async function verifyBatch(client, table, { schema, measurementModeIdentities, payload }) {
   if (payload.length === 0) return { expectedRows: 0, foundRows: 0, matchingRows: 0, minimumTime: null, maximumTime: null };
-  const keyJoin = TARGET_PRIMARY_KEYS[table]
-    .map((column) => `actual.${q(column)} = expected.${q(column)}`)
+  const key = destinationKey(table, { measurementModeIdentities });
+  const keyJoin = key
+    .map((column) => `actual.${q(column)} ${column === "data_mode" ? "IS NOT DISTINCT FROM" : "="} expected.${q(column)}`)
     .join(" AND ");
   const timeColumn = table === "electricity_price_points" ? "starts_at" : "observed_at";
   const result = await client.query(`
@@ -386,10 +388,10 @@ export async function verifyBatch(client, schema, table, payload) {
       SELECT ${targetProjection(table, "source_rows")} FROM source_rows
     )
     SELECT COUNT(*)::bigint AS expected_rows,
-           COUNT(actual.${q(TARGET_PRIMARY_KEYS[table][0])})::bigint AS found_rows,
+           COUNT(actual.${q(key[0])})::bigint AS found_rows,
            COUNT(*) FILTER (
-             WHERE actual.${q(TARGET_PRIMARY_KEYS[table][0])} IS NOT NULL
-               AND ${payloadComparison(table)}
+             WHERE actual.${q(key[0])} IS NOT NULL
+               AND ${payloadComparison(table, { measurementModeIdentities })}
            )::bigint AS matching_rows,
            MIN(expected.${q(timeColumn)}) AS minimum_time,
            MAX(expected.${q(timeColumn)}) AS maximum_time
@@ -449,8 +451,8 @@ export async function migrateTables(client, database, options, manifest, interru
       const payload = mapRows(table, batch.rows);
       await client.query("BEGIN");
       try {
-        await upsertBatch(client, options.schema, table, payload);
-        const verification = await verifyBatch(client, options.schema, table, payload);
+        await upsertBatch(client, table, { ...options, payload });
+        const verification = await verifyBatch(client, table, { ...options, payload });
         assertVerified(table, verification);
         await client.query("COMMIT");
       } catch (error) {
@@ -475,7 +477,7 @@ export async function verifyAllTables(client, database, options, inventory) {
       reports[table] = {
         status: "absent",
         destinationTable: TARGET_TABLES[table],
-        destinationKey: TARGET_PRIMARY_KEYS[table],
+        destinationKey: destinationKey(table, options),
         sourceRows: 0,
         matchedRows: 0,
       };
@@ -491,7 +493,7 @@ export async function verifyAllTables(client, database, options, inventory) {
       const batch = fetchSourceBatch(database, table, cursor, options.batchSize);
       if (batch.rows.length === 0) break;
       cursor = batch.cursor;
-      const verification = await verifyBatch(client, options.schema, table, mapRows(table, batch.rows));
+      const verification = await verifyBatch(client, table, { ...options, payload: mapRows(table, batch.rows) });
       sourceRows += verification.expectedRows;
       foundRows += verification.foundRows;
       matchedRows += verification.matchingRows;
@@ -505,7 +507,7 @@ export async function verifyAllTables(client, database, options, inventory) {
       matchedRows,
       sourceKey: sourceDetails.sourceKey,
       destinationTable: TARGET_TABLES[table],
-      destinationKey: TARGET_PRIMARY_KEYS[table],
+      destinationKey: destinationKey(table, options),
       range: { minimumTime, maximumTime },
     };
     reports[table] = report;
@@ -526,6 +528,9 @@ export async function buildOrLoadManifest(options) {
       throw new Error("The checkpoint belongs to a different SQLite source");
     }
     if (manifest.schema !== options.schema) throw new Error("The checkpoint belongs to a different destination schema");
+    if (Boolean(manifest.measurementModeIdentities) !== Boolean(options.measurementModeIdentities)) {
+      throw new Error("The checkpoint uses a different measurement identity. Use its original flags or a new checkpoint and snapshot.");
+    }
     const snapshotPath = resolve(manifest.snapshot.path);
     if (options.snapshotProvided && snapshotPath !== options.snapshot) {
       throw new Error("The checkpoint belongs to a different SQLite snapshot");
@@ -540,7 +545,7 @@ export async function buildOrLoadManifest(options) {
     try {
       assertSqliteCheck(database, "integrity_check");
       if (manifest.preflightSemanticsVersion !== PREFLIGHT_SEMANTICS_VERSION) {
-        manifest.inventory = inventoryTelemetrySource(database);
+        manifest.inventory = inventoryTelemetrySource(database, options);
         manifest.blockers = sourceBlockers(manifest.inventory);
         delete manifest.verification;
         manifest.preflightSemanticsVersion = PREFLIGHT_SEMANTICS_VERSION;
@@ -564,7 +569,7 @@ export async function buildOrLoadManifest(options) {
   const database = openReadOnlySqlite(options.snapshot);
   let inventory;
   try {
-    inventory = inventoryTelemetrySource(database);
+    inventory = inventoryTelemetrySource(database, options);
   } finally {
     database.close();
   }
@@ -576,6 +581,7 @@ export async function buildOrLoadManifest(options) {
     updatedAt: new Date().toISOString(),
     state: blockers.length === 0 ? "ready" : "blocked",
     schema: options.schema,
+    measurementModeIdentities: Boolean(options.measurementModeIdentities),
     source: snapshotDetails.source,
     snapshot: snapshotDetails.snapshot,
     sqliteChecks: snapshotDetails.checks,

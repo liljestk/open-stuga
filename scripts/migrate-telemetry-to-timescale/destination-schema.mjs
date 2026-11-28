@@ -30,6 +30,7 @@ import {
 import { MIGRATION_AGGREGATES, MIGRATION_HYPERTABLES, TARGET_PRIMARY_KEYS, TARGET_TABLES, q } from "./configuration.mjs";
 
 import { requireTimescaleExtension } from "./source-state.mjs";
+import { prepareArchiveMeasurementIdentities, validateArchiveMeasurementIdentities } from "./archive-measurement-identities.mjs";
 import {
   HEAT_PUMP_DESTINATION_COLUMNS,
   heatPumpDestinationSql,
@@ -221,7 +222,7 @@ export async function ensureAndRefreshMeasurementAggregates(
   }
 }
 
-export async function provisionDestination(client, schema, maintenanceTimeoutMs) {
+export async function provisionDestination(client, { schema, maintenanceTimeoutMs, measurementModeIdentities }) {
   const s = q(schema);
   await client.query("BEGIN");
   try {
@@ -430,6 +431,7 @@ export async function provisionDestination(client, schema, maintenanceTimeoutMs)
       ]);
     }
     const hypertables = await validateExpectedHypertables(client, schema);
+    if (measurementModeIdentities) await prepareArchiveMeasurementIdentities(client, schema);
     await client.query("COMMIT");
     return { version: timescaleVersion, hypertables };
   } catch (error) {
@@ -438,7 +440,7 @@ export async function provisionDestination(client, schema, maintenanceTimeoutMs)
   }
 }
 
-export async function validateDestinationSchema(client, schema) {
+export async function validateDestinationSchema(client, { schema, measurementModeIdentities }) {
   for (const [sourceTable, expectedKey] of Object.entries(TARGET_PRIMARY_KEYS)) {
     const table = TARGET_TABLES[sourceTable];
     const columns = await client.query(`
@@ -471,6 +473,10 @@ export async function validateDestinationSchema(client, schema) {
     const missing = expectedColumns.filter((column) => !columnNames.has(column));
     if (missing.length > 0) throw new Error(`Destination ${schema}.${table} is missing columns: ${missing.join(", ")}`);
 
+    if (sourceTable === "measurement_samples" && measurementModeIdentities) {
+      await validateArchiveMeasurementIdentities(client, schema);
+      continue;
+    }
     const primary = await client.query(`
       SELECT attribute.attname AS column_name
       FROM pg_catalog.pg_index index_definition
