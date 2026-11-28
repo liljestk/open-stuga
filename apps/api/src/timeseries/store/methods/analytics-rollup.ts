@@ -18,6 +18,7 @@ import { registerTimeseriesStoreMethods, type TimeseriesStoreInternals } from ".
 import { mergeableAnalyticsSql, orderedAnalyticsSql } from "../measurement-analytics-rollup-sql.js";
 import { freshnessReady } from "../verified-aggregate-freshness.js";
 import { postgresErrorCode } from "./connection.js";
+import { hasModeScopedMeasurementIdentity } from "../measurement-identity.js";
 
 function analyticsInterval(resolution: MeasurementAnalyticsResolution): string {
   if (resolution === "1h") return "1 hour";
@@ -199,7 +200,8 @@ async function executeMergeableRollup(
     MEASUREMENT_ANALYTICS_BUCKETS[base].interval,
     ...modeParameters,
   ];
-  const source = dataMode === undefined ? "compatibility" : "verified-raw";
+  const source = dataMode !== undefined ? "verified-raw"
+    : await hasModeScopedMeasurementIdentity(store, query) ? "canonical-raw" : "compatibility";
   const cached = dataMode !== undefined
     && Date.parse(query.to) - Date.parse(query.from) >= 86_400_000
     && await freshnessReady(store, query, measurementAnalyticsAggregateName(base, "verified"));
@@ -232,6 +234,8 @@ async function executeOrderedRollup(
 ): Promise<OrderedRollupRecords> {
   if (series.length === 0) return { series: [], summary: [] };
   const { dataMode } = query;
+  const source = dataMode !== undefined ? "verified"
+    : await hasModeScopedMeasurementIdentity(store, query) ? "canonical" : "cached";
   const mask = qualityMask(query.qualities);
   const sourceScope = query.excludeSynthetic === true ? "real" : "all";
   const orderedSeconds = orderedSecondsFor(query.resolution, series);
@@ -244,7 +248,7 @@ async function executeOrderedRollup(
     orderedSeconds,
     query,
   );
-  const result = await store.__query<MeasurementAnalyticsRow>(orderedAnalyticsSql(store.schema, dataMode !== undefined), [
+  const result = await store.__query<MeasurementAnalyticsRow>(orderedAnalyticsSql(store.schema, source), [
     requestRows(series, summary),
     query.from,
     query.to,
@@ -256,13 +260,13 @@ async function executeOrderedRollup(
   ], query).catch(async (error: unknown) => {
     // Without the read's plan, prepare the variants anyway so a read that
     // keeps failing still lets the worker materialize them.
-    if (dataMode === undefined && !query.signal?.aborted) await enqueue(series).catch(() => undefined);
+    if (source === "cached" && !query.signal?.aborted) await enqueue(series).catch(() => undefined);
     throw error;
   });
   // Reads write only when their stored variants are missing or not clean.
   const unprepared = new Set(result.rows.filter((row) => row.preparation_required === true)
     .map((row) => JSON.stringify([row.sensor_id, row.metric])));
-  if (dataMode === undefined && unprepared.size > 0) {
+  if (source === "cached" && unprepared.size > 0) {
     await enqueue(series.filter((item) => unprepared.has(seriesKey(item))));
   }
   assertReadableRows(result.rows, true);

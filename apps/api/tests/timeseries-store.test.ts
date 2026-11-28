@@ -117,9 +117,9 @@ describe("TimeseriesStore", () => {
         .toMatchObject([{ timestamp: FROM, value: 22 }]);
       expect(await store.measurementHistoryBucketed({ ...query, bucketSeconds: 3600, includeMetadata: false }))
         .toMatchObject([{ timestamp: FROM, value: 22 }, { timestamp: TO, value: 23 }]);
-      await store.upsertMeasurementSamples([{ ...verified, quality: "stale", value: 25 }]);
-      expect(await store.measurementBoundarySamples({ ...query, from: TO, qualities: ["good"] }))
-        .toEqual([]);
+      const power = { ...sample, metric: "power", canonicalUnit: "W", value: 310 };
+      await store.upsertMeasurementSamples([power, { ...power, dataMode: "live", quality: "stale", value: 225 }]);
+      expect(await store.measurementBoundarySamples({ ...query, metric: "power", from: TO, qualities: ["good"] })).toEqual([]);
       expect(pool.queries.filter(({ text }) => text.includes("pg_index definition"))).toHaveLength(2);
     } finally {
       await database.close();

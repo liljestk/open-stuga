@@ -93,6 +93,14 @@ describe("staged SQLite measurement mode identity", () => {
       expect(database.measurementHistoryBucketed({ ...query, sensorId: sample.sensorId, metric: sample.metric, bucketSeconds: 3600 })
         .map(({ value }) => value)).toEqual([19, 25]);
       expect(database.thermalTemperatureHistory({ ...query, sensorId: sample.sensorId }).map(({ value }) => value)).toEqual([19]);
+      const power = { ...latest, metric: "power", value: 225, canonicalUnit: "W" };
+      database.insertMeasurementSamples([power]);
+      database.db.prepare(`INSERT INTO measurement_samples
+        (sensor_id,metric,timestamp,source,value,canonical_unit,quality) VALUES (?, ?, ?, ?, 310, ?, 'good')`)
+        .run(power.sensorId, power.metric, power.timestamp, power.source, power.canonicalUnit);
+      const boundary = { sensorId: power.sensorId, metric: "power" as const, from: "2026-01-20T09:05:00Z", to: "2026-01-20T10:00:00Z" };
+      expect(database.measurementBoundarySamples({ ...boundary, qualities: ["good"] })).toEqual([]);
+      expect(database.measurementBoundarySamples({ ...boundary, qualities: ["stale"] })).toEqual([power]);
     } finally {
       database.close();
     }

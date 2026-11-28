@@ -1,5 +1,6 @@
 import { measurementAnalyticsAggregateName, qualifiedName, type MeasurementAnalyticsBaseBucket } from "../schema.js";
-import { orderedAnalyticsSources } from "./measurement-ordered-analytics-sources.js";
+import { orderedAnalyticsSources, type OrderedAnalyticsSource } from "./measurement-ordered-analytics-sources.js";
+import { measurementCompatibilityRelation } from "../../telemetry/measurement-compatibility.js";
 
 function cachedAnalyticsSources(schema: string, base: MeasurementAnalyticsBaseBucket): string {
   const measurements = qualifiedName(schema, "measurement_samples");
@@ -103,14 +104,16 @@ const verifiedSourceProjection = `sample.sensor_id, sample.metric,
 const verifiedSourceFilter = `AND (NOT $6::BOOLEAN OR sample.source NOT IN ('mock', 'replay'))
         AND sample.data_mode = $8::TEXT`;
 
-function verifiedAnalyticsSources(schema: string): string {
-  const measurements = qualifiedName(schema, "measurement_samples");
+function rawAnalyticsSources(schema: string, canonical: boolean): string {
+  const table = qualifiedName(schema, "measurement_samples");
+  const measurements = canonical ? measurementCompatibilityRelation(table, "observed_at") : table;
+  const filter = canonical ? "AND (NOT $6::BOOLEAN OR sample.source NOT IN ('mock', 'replay'))" : verifiedSourceFilter;
   return `source_rows AS (
       SELECT ${verifiedSourceProjection}
       FROM requested_series requested
       JOIN ${measurements} sample USING (sensor_id, metric)
       WHERE sample.observed_at >= $2::TIMESTAMPTZ AND sample.observed_at < $3::TIMESTAMPTZ
-        ${verifiedSourceFilter}
+        ${filter}
     )`;
 }
 
@@ -161,7 +164,7 @@ function cachedVerifiedAnalyticsSources(schema: string, base: MeasurementAnalyti
     )`;
 }
 
-export type MergeableAnalyticsSource = "compatibility" | "verified-raw" | "verified-cached";
+export type MergeableAnalyticsSource = "compatibility" | "canonical-raw" | "verified-raw" | "verified-cached";
 
 /**
  * Bound parameters, referenced by position across every CTE below:
@@ -186,7 +189,7 @@ export function mergeableAnalyticsSql(
 ): string {
   // Compatibility aggregates may already include unclassified observations.
   const sourceRows = source === "compatibility" ? cachedAnalyticsSources(schema, base)
-    : source === "verified-cached" ? cachedVerifiedAnalyticsSources(schema, base) : verifiedAnalyticsSources(schema);
+    : source === "verified-cached" ? cachedVerifiedAnalyticsSources(schema, base) : rawAnalyticsSources(schema, source === "canonical-raw");
   return `WITH requested_series AS (
       SELECT DISTINCT sensor_id, metric, aggregation
       FROM jsonb_to_recordset($1::JSONB)
@@ -258,9 +261,10 @@ export function mergeableAnalyticsSql(
  * Summary rows carry `summary_target`; `preparation_required` tells the caller
  * the variant still has to be enqueued.
  */
-export function orderedAnalyticsSql(schema: string, verifiedMode = false): string {
-  const measurements = qualifiedName(schema, "measurement_samples");
-  const sources = orderedAnalyticsSources(schema, verifiedMode);
+export function orderedAnalyticsSql(schema: string, source: OrderedAnalyticsSource = "cached"): string {
+  const table = qualifiedName(schema, "measurement_samples");
+  const measurements = source === "canonical" ? measurementCompatibilityRelation(table, "observed_at") : table;
+  const sources = orderedAnalyticsSources(schema, { source, measurements });
   return `WITH requested_series AS (
       SELECT DISTINCT sensor_id, metric, aggregation, summary_width
       FROM jsonb_to_recordset($1::JSONB)

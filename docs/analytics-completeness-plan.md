@@ -132,7 +132,10 @@ and sensor detail reads prefer the verified row on a shared key and retain
 unclassified rows that have no verified counterpart. Selection precedes
 pagination, quality filters and query-time bucketing. Prepared archive history
 charts use raw buckets until compatibility aggregates have been rebuilt.
-The coordinated cutover still requires aggregate migration and validation.
+Prepared archive Analytics rollups also use canonical observations for display
+and summaries, including ordered counters and time-weighted means. They skip
+legacy cached states until the aggregate migration is complete. Other
+aggregate consumers and production cutover validation remain open.
 
 Still to implement:
 

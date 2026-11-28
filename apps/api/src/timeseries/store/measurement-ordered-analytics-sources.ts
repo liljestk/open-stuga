@@ -280,9 +280,14 @@ function cachedOrderedCounts(schema: string): string {
     )`;
 }
 
-/** Explicit mode only trusts observations that carry that mode, including boundary reads. */
-export function orderedAnalyticsSources(schema: string, verifiedMode: boolean) {
-  if (!verifiedMode) {
+export type OrderedAnalyticsSource = "cached" | "canonical" | "verified";
+
+/** Prepared compatibility and verified reads derive ordered states from their selected observations. */
+export function orderedAnalyticsSources(schema: string, { source, measurements }: {
+  source: OrderedAnalyticsSource;
+  measurements: string;
+}) {
+  if (source === "cached") {
     return {
       modeFilter: "",
       ranges: cachedOrderedRanges(schema),
@@ -293,8 +298,7 @@ export function orderedAnalyticsSources(schema: string, verifiedMode: boolean) {
       coverageGroup: ", pending.pending_days, preparation.required",
     };
   }
-  const measurements = qualifiedName(schema, "measurement_samples");
-  const modeFilter = "AND sample.data_mode = $7::TEXT";
+  const modeFilter = source === "verified" ? "AND sample.data_mode = $7::TEXT" : "AND $7::SMALLINT > 0";
   return {
     modeFilter,
     ranges: `edge_and_current_ranges AS (
