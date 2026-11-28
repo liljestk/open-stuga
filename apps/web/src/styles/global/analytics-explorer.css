@@ -180,6 +180,8 @@
   .daily-findings-error .secondary-button { width: 100%; }
   .isolation-controls { width: 100%; align-items: stretch; }
   .isolation-controls .field { min-width: 0; flex: 1; }
+  .isolation-embedded-toolbar .isolation-controls { flex-wrap: wrap; align-items: end; }
+  .isolation-embedded-toolbar .isolation-controls .field { min-width: min(100%, 132px); }
   .isolation-house-summary { grid-template-columns: minmax(0, 1fr); }
   .isolation-score-card { min-height: 104px; }
   .isolation-house-metrics { grid-template-columns: minmax(0, 1fr); }

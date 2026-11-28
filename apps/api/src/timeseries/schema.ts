@@ -570,7 +570,7 @@ export function buildBaseSchemaSql(schemaName: string): string[] {
   ];
 }
 
-function aggregateProjection(bucketExpression: string, measurementTable: string): string {
+export function aggregateProjection(bucketExpression: string, measurementTable: string): string {
   return `SELECT
       sensor_id,
       metric,

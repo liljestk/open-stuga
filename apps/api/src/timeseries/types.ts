@@ -328,6 +328,7 @@ export interface ThermalMeasurementHistoryQuery extends QueryControl {
   to: string;
   bucketMinutes?: number;
   limitPerMetric?: number;
+  excludeSynthetic?: boolean;
 }
 
 /** One sensor's bucketed thermal history; the local reads take the metric from the method. */

@@ -637,11 +637,52 @@ describe("TimeseriesStore", () => {
     ]);
 
     const query = pool.queries.find(({ text }) => text.includes("WITH requested_metrics AS"))!;
-    expect(query.values).toEqual(["sensor-1", ["temperature", "humidity"], FROM, TO, 15, 250, "5 minutes"]);
+    expect(query.values).toEqual(["sensor-1", ["temperature", "humidity"], FROM, TO, 15, 250, false, "5 minutes"]);
     expect(query.text).toContain("measurement_analytics_v2_5m");
     expect(query.text).toContain("quality IN ('good', 'estimated') AND sample.source <> 'replay'");
     expect(query.text).toContain("CASE quality WHEN 'estimated' THEN 0.25 ELSE 1.0 END");
     expect(query.text).toContain("ROW_NUMBER() OVER (PARTITION BY metric ORDER BY observed_at DESC)");
+  });
+
+  it("uses canonical samples for thermal weights and complete fixed buckets on prepared archives", async () => {
+    const db = new PGlite();
+    try {
+      await db.exec(`CREATE SCHEMA telemetry;
+        CREATE TABLE telemetry.measurement_samples (
+          sensor_id text, metric text, observed_at timestamptz, source text, quality text, canonical_unit text,
+          value double precision, data_mode text,
+          UNIQUE NULLS NOT DISTINCT (sensor_id, metric, observed_at, source, data_mode));
+        INSERT INTO telemetry.measurement_samples VALUES
+          ('sensor','temperature','2026-07-18T08:00Z','api','good','°C',20,'live'),
+          ('sensor','temperature','2026-07-18T08:00Z','api','good','°C',39,NULL),
+          ('sensor','temperature','2026-07-18T08:01Z','api','estimated','°C',24,'live'),
+          ('sensor','temperature','2026-07-18T08:02Z','api','stale','°C',26,'live'),
+          ('sensor','temperature','2026-07-18T08:02Z','api','good','°C',15,NULL),
+          ('sensor','temperature','2026-07-18T08:03Z','mock','good','°C',30,'demo'),
+          ('sensor','temperature','2026-07-18T08:05Z','replay','good','°C',35,'demo'),
+          ('sensor','temperature','2026-07-18T08:06Z','api','good','°C',18,NULL),
+          ('sensor','temperature','2026-07-18T08:10Z','api','good','°C',12,'live'),
+          ('sensor','humidity','2026-07-18T08:00Z','api','good','%',50,'live');`);
+      const store = storeFor(new FakePool(async ({ text, values }) => queryResult(
+        (await db.query<Record<string, unknown>>(text, values)).rows,
+      )));
+      const series = { sensorId: "sensor", from: "2026-07-18T08:00:00Z", to: "2026-07-18T08:05:00Z" };
+      const thermal = await store.thermalMeasurementHistory({ ...series, metrics: ["temperature", "humidity"],
+        bucketMinutes: 5, limitPerMetric: 1, excludeSynthetic: true });
+      expect(thermal).toMatchObject([
+        { metric: "humidity", value: 50, quality: "good" },
+        { metric: "temperature", value: 20.8, quality: "good" },
+      ]);
+      expect(await store.measurementBuckets({ ...series, metric: "temperature", bucket: "5m" })).toMatchObject([
+        { bucketStart: "2026-07-18T08:00:00.000Z", sampleCount: 4, average: 25, minimum: 20, maximum: 30 },
+        { bucketStart: "2026-07-18T08:05:00.000Z", sampleCount: 2, average: 26.5, minimum: 18, maximum: 35 },
+      ]);
+      const insideBucket = await store.measurementBuckets({ ...series, from: "2026-07-18T08:01:00Z",
+        metric: "temperature", bucket: "5m", limit: 1 });
+      expect(insideBucket).toMatchObject([{ bucketStart: "2026-07-18T08:05:00.000Z", sampleCount: 2 }]);
+    } finally {
+      await db.close();
+    }
   });
 
   it("aggregates generic history buckets in one bounded database query", async () => {

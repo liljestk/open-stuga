@@ -553,6 +553,7 @@ export class HybridTelemetryReader {
             metrics,
             bucketMinutes,
             limitPerMetric,
+            excludeSynthetic: this.#local.isRealDataMode(),
           })).map(archivedMeasurement);
         } catch (error) {
           const cancellation = aborted(query.signal);

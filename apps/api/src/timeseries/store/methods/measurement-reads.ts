@@ -1,5 +1,5 @@
 import type { QueryResultRow } from "pg";
-import { MEASUREMENT_ANALYTICS_BUCKETS, measurementAnalyticsAggregateName, measurementAggregateName, qualifiedName, type MeasurementAnalyticsBaseBucket } from "../../schema.js";
+import { MEASUREMENT_ANALYTICS_BUCKETS, MEASUREMENT_BUCKETS, measurementAnalyticsAggregateName, qualifiedName, type MeasurementAnalyticsBaseBucket } from "../../schema.js";
 import type { ArchiveMeasurementCoverageRecord, MeasurementBucketQuery, MeasurementBucketRecord, MeasurementCoverageQuery, MeasurementGapQuery, MeasurementGapRecord, MeasurementHistoryBucketedQuery, MeasurementHistoryQuery, MeasurementSampleRecord, MeasurementWindowQuery, ThermalMeasurementHistoryQuery, QueryControl } from "../../types.js";
 import { LatestMeasurementFilter, MeasurementBucketRow, MeasurementCoverageRow, MeasurementRow, SqlValue } from "../support/row-types.js";
 import { MAX_HISTORY_LIMIT, MAX_MEASUREMENT_WINDOW_LIMIT } from "../support/store-limits.js";
@@ -8,6 +8,8 @@ import { positiveInteger, timestamp } from "../support/query-values.js";
 import { registerTimeseriesStoreMethods, timeseriesStoreState, type TimeseriesStoreInternals } from "../core.js";
 import { aggregateBucketedHistorySql, bucketedHistoryBase, rawBucketedHistorySql } from "../measurement-history-bucketed-sql.js";
 import { archiveMeasurementReadSource, hasModeScopedMeasurementIdentity } from "../measurement-identity.js";
+import { thermalHistorySql } from "../thermal-history-sql.js";
+import { fixedMeasurementBucketsSql } from "../fixed-measurement-buckets-sql.js";
 
 interface MeasurementGapRow {
   started_at: string | Date;
@@ -192,97 +194,10 @@ registerTimeseriesStoreMethods({
       const limitPerMetric = positiveInteger(query.limitPerMetric, 5_000, 20_000);
       const base = bucketMinutes === 60 ? "1h" : bucketMinutes % 5 === 0 ? "5m" : "1m";
       const baseInterval = MEASUREMENT_ANALYTICS_BUCKETS[base].interval;
-      const aggregate = qualifiedName(this.schema, measurementAnalyticsAggregateName(base));
-      const measurements = qualifiedName(this.schema, "measurement_samples");
-      const result = await this.__query<ThermalMeasurementRow>(`WITH requested_metrics AS (
-          SELECT unnest($2::TEXT[]) AS metric
-        ), bounds AS (
-          SELECT date_bin($7::INTERVAL, $3::TIMESTAMPTZ, TIMESTAMPTZ '1970-01-01 00:00:00+00') AS from_bucket,
-            date_bin($7::INTERVAL, $4::TIMESTAMPTZ, TIMESTAMPTZ '1970-01-01 00:00:00+00') AS to_bucket
-        ), limits AS (
-          SELECT CASE WHEN from_bucket = $3::TIMESTAMPTZ THEN from_bucket
-              ELSE from_bucket + $7::INTERVAL END AS full_from,
-            to_bucket AS full_to FROM bounds
-        ), raw_bounds AS (
-          SELECT requested.metric, first_sample.observed_at AS first_at, last_sample.observed_at AS last_at
-          FROM requested_metrics requested CROSS JOIN limits
-          LEFT JOIN LATERAL (
-            SELECT sample.observed_at FROM ${measurements} sample
-            WHERE sample.sensor_id = $1 AND sample.metric = requested.metric
-              AND sample.observed_at >= limits.full_from AND sample.observed_at < limits.full_to
-              AND sample.quality IN ('good', 'estimated') AND sample.source <> 'replay'
-            ORDER BY sample.observed_at ASC LIMIT 1
-          ) first_sample ON TRUE
-          LEFT JOIN LATERAL (
-            SELECT sample.observed_at FROM ${measurements} sample
-            WHERE sample.sensor_id = $1 AND sample.metric = requested.metric
-              AND sample.observed_at >= limits.full_from AND sample.observed_at < limits.full_to
-              AND sample.quality IN ('good', 'estimated') AND sample.source <> 'replay'
-            ORDER BY sample.observed_at DESC LIMIT 1
-          ) last_sample ON TRUE
-        ), aggregate_bounds AS (
-          SELECT requested.metric, first_bucket.bucket_start AS first_bucket,
-            last_bucket.bucket_start AS last_bucket
-          FROM requested_metrics requested CROSS JOIN limits
-          LEFT JOIN LATERAL (
-            SELECT sample.bucket_start FROM ${aggregate} sample
-            WHERE sample.sensor_id = $1 AND sample.metric = requested.metric
-              AND sample.bucket_start >= limits.full_from AND sample.bucket_start < limits.full_to
-              AND sample.quality IN ('good', 'estimated') AND sample.source <> 'replay'
-            ORDER BY sample.bucket_start ASC LIMIT 1
-          ) first_bucket ON TRUE
-          LEFT JOIN LATERAL (
-            SELECT sample.bucket_start FROM ${aggregate} sample
-            WHERE sample.sensor_id = $1 AND sample.metric = requested.metric
-              AND sample.bucket_start >= limits.full_from AND sample.bucket_start < limits.full_to
-              AND sample.quality IN ('good', 'estimated') AND sample.source <> 'replay'
-            ORDER BY sample.bucket_start DESC LIMIT 1
-          ) last_bucket ON TRUE
-        ), coverage AS (
-          SELECT raw.metric, raw.first_at IS NULL OR (
-            aggregate.first_bucket <= date_bin($7::INTERVAL, raw.first_at, TIMESTAMPTZ '1970-01-01 00:00:00+00')
-            AND aggregate.last_bucket >= date_bin($7::INTERVAL, raw.last_at, TIMESTAMPTZ '1970-01-01 00:00:00+00')
-          ) AS complete
-          FROM raw_bounds raw JOIN aggregate_bounds aggregate USING (metric)
-        ), source_rows AS (
-          SELECT sample.metric, sample.bucket_start AS observed_at,
-            sample.sum_value, sample.sample_count, sample.canonical_unit, sample.source, sample.quality
-          FROM ${aggregate} sample CROSS JOIN limits
-          WHERE sample.sensor_id = $1 AND sample.metric = ANY($2::TEXT[])
-            AND sample.bucket_start >= limits.full_from AND sample.bucket_start < limits.full_to
-            AND sample.quality IN ('good', 'estimated') AND sample.source <> 'replay'
-          UNION ALL
-          SELECT sample.metric,
-            date_bin($7::INTERVAL, sample.observed_at, TIMESTAMPTZ '1970-01-01 00:00:00+00'),
-            sample.value, 1::BIGINT, sample.canonical_unit, sample.source, sample.quality
-          FROM ${measurements} sample CROSS JOIN limits
-          WHERE sample.sensor_id = $1 AND sample.metric = ANY($2::TEXT[])
-            AND sample.observed_at >= $3::TIMESTAMPTZ AND sample.observed_at <= $4::TIMESTAMPTZ
-            AND (sample.observed_at < limits.full_from OR sample.observed_at >= limits.full_to)
-            AND sample.quality IN ('good', 'estimated') AND sample.source <> 'replay'
-        ), aggregated AS (
-          SELECT metric,
-            date_bin(make_interval(mins => $5::INT), observed_at, TIMESTAMPTZ '1970-01-01 00:00:00+00') AS observed_at,
-            (SUM(sum_value * CASE quality WHEN 'estimated' THEN 0.25 ELSE 1.0 END)
-              / NULLIF(SUM(sample_count * CASE quality WHEN 'estimated' THEN 0.25 ELSE 1.0 END), 0))::DOUBLE PRECISION AS value,
-            MIN(canonical_unit) AS canonical_unit,
-            MIN(source) AS source,
-            CASE WHEN BOOL_OR(quality = 'good') THEN 'good' ELSE 'estimated' END AS quality,
-            '{}'::JSONB AS metadata
-          FROM source_rows
-          GROUP BY metric, date_bin(make_interval(mins => $5::INT), observed_at, TIMESTAMPTZ '1970-01-01 00:00:00+00')
-        ), ranked AS (
-          SELECT *, ROW_NUMBER() OVER (PARTITION BY metric ORDER BY observed_at DESC) AS bucket_rank
-          FROM aggregated
-        )
-        SELECT $1::TEXT AS sensor_id, requested.metric, ranked.value, ranked.canonical_unit,
-          ranked.observed_at, ranked.source, ranked.quality, ranked.metadata,
-          coverage.complete AS coverage_complete
-        FROM requested_metrics requested
-        JOIN coverage USING (metric)
-        LEFT JOIN ranked ON ranked.metric = requested.metric AND ranked.bucket_rank <= $6
-        ORDER BY ranked.observed_at ASC NULLS FIRST, requested.metric ASC`,
-      [query.sensorId, metrics, query.from, query.to, bucketMinutes, limitPerMetric, baseInterval], query);
+      const modeScoped = await hasModeScopedMeasurementIdentity(this, query);
+      const result = await this.__query<ThermalMeasurementRow>(thermalHistorySql(this.schema, { base, modeScoped }),
+      [query.sensorId, metrics, query.from, query.to, bucketMinutes, limitPerMetric, query.excludeSynthetic ?? false,
+        ...(modeScoped ? [] : [baseInterval])], query);
       if (result.rows.some((row) => !row.coverage_complete)) {
         throw new Error("Telemetry rollups are still materializing the requested thermal history");
       }
@@ -363,17 +278,10 @@ registerTimeseriesStoreMethods({
     },
   async measurementBuckets(this: TimeseriesStoreInternals, query: MeasurementBucketQuery): Promise<MeasurementBucketRecord[]> {
       const limit = positiveInteger(query.limit, 20_000, MAX_HISTORY_LIMIT);
-      const aggregate = measurementAggregateName(query.bucket);
-      const result = await this.__query<MeasurementBucketRow>(`SELECT sensor_id, metric, bucket_start,
-          sample_count, average, minimum, maximum, canonical_unit
-        FROM (
-          SELECT sensor_id, metric, bucket_start, sample_count, average, minimum, maximum, canonical_unit
-          FROM ${qualifiedName(this.schema, aggregate)}
-          WHERE sensor_id = $1 AND metric = $2 AND bucket_start >= $3::TIMESTAMPTZ AND bucket_start <= $4::TIMESTAMPTZ
-          ORDER BY bucket_start DESC
-          LIMIT $5
-        ) recent
-        ORDER BY bucket_start ASC`, [query.sensorId, query.metric, query.from, query.to, limit], query);
+      const modeScoped = await hasModeScopedMeasurementIdentity(this, query);
+      const interval = modeScoped ? [MEASUREMENT_BUCKETS[query.bucket].interval] : [];
+      const result = await this.__query<MeasurementBucketRow>(fixedMeasurementBucketsSql(this.schema, { bucket: query.bucket, modeScoped }),
+        [query.sensorId, query.metric, query.from, query.to, limit, ...interval], query);
       return result.rows.map(measurementBucketFromRow);
     },
 });
