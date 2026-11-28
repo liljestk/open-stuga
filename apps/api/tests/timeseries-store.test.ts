@@ -82,6 +82,40 @@ describe("time-series schema", () => {
 });
 
 describe("TimeseriesStore", () => {
+  it("writes and corrects each measurement identity independently on a prepared archive", async () => {
+    const database = new PGlite();
+    try {
+      for (const sql of buildBaseSchemaSql("telemetry")) await database.exec(sql);
+      const pool = new FakePool(async ({ text, values }) => {
+        const result = await database.query<Record<string, unknown>>(text, values);
+        return queryResult(result.rows, result.affectedRows);
+      });
+      const store = storeFor(pool);
+      const sample = {
+        sensorId: "sensor-1", timestamp: FROM, source: "api", quality: "good", metric: "temperature", value: 19, canonicalUnit: "°C",
+      };
+      const verified = { ...sample, value: 21, dataMode: "live" as const, recordedAt: FROM };
+      expect(await store.upsertMeasurementSamples([sample])).toEqual({ attempted: 1, affected: 1 });
+      await database.exec(`ALTER TABLE telemetry.measurement_samples
+        ADD CONSTRAINT measurement_samples_mode_identity UNIQUE NULLS NOT DISTINCT (sensor_id, metric, observed_at, source, data_mode),
+        DROP CONSTRAINT measurement_samples_pkey`);
+      store.invalidateInitialization();
+      expect(await store.upsertMeasurementSamples([sample, verified])).toEqual({ attempted: 2, affected: 1 });
+      expect(await store.upsertMeasurementSamples([sample, verified])).toEqual({ attempted: 2, affected: 0 });
+      expect(await store.upsertMeasurementSamples([{ ...sample, value: 20 }])).toMatchObject({ affected: 1 });
+      expect(await store.upsertMeasurementSamples([{ ...verified, value: 22, recordedAt: TO }])).toMatchObject({ affected: 1 });
+      expect((await database.query(`SELECT value, data_mode FROM telemetry.measurement_samples
+          ORDER BY data_mode NULLS FIRST`)).rows).toEqual([
+        { value: 20, data_mode: null }, { value: 22, data_mode: "live" },
+      ]);
+      expect(await store.measurementWindow({ sensorIds: [sample.sensorId], metrics: [sample.metric], from: FROM, to: TO, dataMode: "live" }))
+        .toMatchObject([{ value: 22, dataMode: "live", recordedAt: TO }]);
+      expect(pool.queries.filter(({ text }) => text.includes("pg_index definition"))).toHaveLength(2);
+    } finally {
+      await database.close();
+    }
+  });
+
   it("preserves verified payload and mode on archive retries and enriches rows from old writers", async () => {
     const database = new PGlite();
     try {

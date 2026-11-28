@@ -385,9 +385,12 @@ node scripts/migrate-telemetry-to-timescale.mjs --source ./backup/measurement-mo
   --checkpoint ./backup/staging-transfer.json
 ```
 
-Compatibility aggregate refresh is deferred for this rehearsal. Keep the
-application disconnected from the staging archive until its writer and
-compatibility queries support the new identity.
+The archive writer detects the prepared key from the database catalog. Queued
+writes and checkpoint replay can update each identity independently. Restart
+the writer after offline schema maintenance so it detects the new key.
+Compatibility aggregate refresh is deferred for this rehearsal. Keep normal
+application reads on the existing archive until the compatibility queries and
+aggregates support the new identity.
 
 ## Backup and restore
 

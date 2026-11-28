@@ -3,6 +3,12 @@ import type { BatchWriteResult, ElectricityPriceRecord, HeatPumpStateRecord, Leg
 import { SqlValue } from "../support/row-types.js";
 import { timestamp } from "../support/query-values.js";
 import { registerTimeseriesStoreMethods, timeseriesStoreState, type TimeseriesStoreInternals } from "../core.js";
+import { hasModeScopedMeasurementIdentity } from "../measurement-identity.js";
+
+const measurementKey = ["sensor_id", "metric", "observed_at", "source"];
+const modeScopedMeasurementKey = [...measurementKey, "data_mode"];
+const measurementPayload = ["value", "canonical_unit", "quality", "metadata", "data_mode", "recorded_at"];
+const modeScopedMeasurementPayload = measurementPayload.filter((column) => column !== "data_mode");
 
 function incomingSampleColumn(column: string): string {
   switch (column) {
@@ -53,11 +59,13 @@ registerTimeseriesStoreMethods({
       samples: readonly MeasurementSampleRecord[],
       control: QueryControl = {},
     ): Promise<BatchWriteResult> {
+      if (samples.length === 0) return { attempted: 0, affected: 0 };
+      const scoped = await hasModeScopedMeasurementIdentity(this, { columns: modeScopedMeasurementKey, control });
       return this.__writeBatches(
         "measurement_samples",
         ["sensor_id", "metric", "observed_at", "source", "value", "canonical_unit", "quality", "metadata", "data_mode", "recorded_at"],
-        ["sensor_id", "metric", "observed_at", "source"],
-        ["value", "canonical_unit", "quality", "metadata", "data_mode", "recorded_at"],
+        scoped ? modeScopedMeasurementKey : measurementKey,
+        scoped ? modeScopedMeasurementPayload : measurementPayload,
         samples,
         (sample) => [
           sample.sensorId, sample.metric, sample.timestamp, sample.source, sample.value,

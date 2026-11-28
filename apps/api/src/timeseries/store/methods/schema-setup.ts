@@ -64,7 +64,9 @@ registerTimeseriesStoreMethods({
      * timeout). In-flight queries are not cancelled.
      */
   invalidateInitialization(this: TimeseriesStoreInternals): void {
-      this[timeseriesStoreState].initializePromise = null;
+      const state = this[timeseriesStoreState];
+      state.initializePromise = null;
+      state.modeScopedMeasurementIdentity = undefined;
     },
   async __initialize(this: TimeseriesStoreInternals, control: QueryControl): Promise<TelemetrySchemaInitResult> {
       for (const sql of buildBaseSchemaSql(this.schema)) await this.__query(sql, [], control);

@@ -126,8 +126,9 @@ sharing the old key. The rebuild preserves row IDs, sequence high-water
 marks, triggers, indexes and alert references. The bulk importer can rehearse
 the same identities in a staging Timescale archive, retaining both payloads
 and requiring exact matches by key and mode on resume and verification.
-The coordinated cutover still requires archive writer and compatibility query
-support, including rebuilt aggregates.
+The archive writer detects the prepared key and keeps queued writes and
+checkpoint replay scoped by mode. The coordinated cutover still requires
+compatibility query support and rebuilt aggregates.
 
 Still to implement:
 
