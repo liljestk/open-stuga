@@ -3,17 +3,16 @@ import assert from "node:assert/strict";
 import { expect, it, vi } from "vitest";
 import { ClimateDatabase } from "../src/db.js";
 import { HybridTelemetryReader, type ArchiveTelemetryReader } from "../src/timeseries/read-facade.js";
+import { buildBaseSchemaSql } from "../src/timeseries/schema.js";
 import { mergeableAnalyticsSql } from "../src/timeseries/store/measurement-analytics-rollup-sql.js";
 import { FakePool, queryResult, storeFor } from "./timeseries-store-test-support.js";
 
 it("uses canonical observations for both prepared archive display and summary, including ordered counters", async () => {
   const db = new PGlite();
   try {
-    await db.exec(`CREATE SCHEMA telemetry;
-      CREATE TABLE telemetry.measurement_samples (
-        sensor_id text, metric text, observed_at timestamptz, source text, quality text, canonical_unit text,
-        value double precision, data_mode text, ingested_at timestamptz DEFAULT clock_timestamp(),
-        UNIQUE NULLS NOT DISTINCT (sensor_id, metric, observed_at, source, data_mode));
+    for (const sql of buildBaseSchemaSql("telemetry")) await db.exec(sql);
+    await db.exec(`ALTER TABLE telemetry.measurement_samples DROP CONSTRAINT measurement_samples_pkey,
+      ADD UNIQUE NULLS NOT DISTINCT (sensor_id, metric, observed_at, source, data_mode);
       INSERT INTO telemetry.measurement_samples
         (sensor_id, metric, observed_at, source, quality, canonical_unit, value, data_mode) VALUES
         ('room','temperature','2026-09-01T00:02Z','api','good','°C',12,'live'),
@@ -40,6 +39,7 @@ it("uses canonical observations for both prepared archive display and summary, i
     expect(result.series[1]).toMatchObject({ sampleCount: 3, excludedSampleCount: 0, buckets: [{ value: 4 }] });
     expect(result.summary?.series[0]?.buckets.map(({ value }) => value)).toEqual([12, 16, 20]);
     expect(result.summary?.series[1]?.buckets.map(({ value }) => value)).toEqual([null, 3, 1]);
+    pool.queries.length = 0;
     const live = await store.measurementAnalyticsRollup({ ...input, dataMode: "live" });
     expect(live.series[0]).toMatchObject({ sampleCount: 2, excludedSampleCount: 1, buckets: [{ value: 14 }] });
     expect(live.series[1]).toMatchObject({ sampleCount: 2, buckets: [{ value: 3 }] });

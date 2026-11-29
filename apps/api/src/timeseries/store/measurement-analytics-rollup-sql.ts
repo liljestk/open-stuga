@@ -263,7 +263,8 @@ export function mergeableAnalyticsSql(
  */
 export function orderedAnalyticsSql(schema: string, source: OrderedAnalyticsSource = "cached"): string {
   const table = qualifiedName(schema, "measurement_samples");
-  const measurements = source === "canonical" ? measurementCompatibilityRelation(table, "observed_at") : table;
+  const measurements = source === "canonical" || source === "canonical-cached"
+    ? measurementCompatibilityRelation(table, "observed_at") : table;
   const sources = orderedAnalyticsSources(schema, { source, measurements });
   return `WITH requested_series AS (
       SELECT DISTINCT sensor_id, metric, aggregation, summary_width

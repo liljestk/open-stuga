@@ -1,12 +1,15 @@
 import { measurementAnalyticsAggregateName, qualifiedName } from "../schema.js";
 import { measurementSeriesBoundsSql } from "./measurement-series-bounds-sql.js";
-import { MEASUREMENT_ORDERED_ROLLUP_VERSION } from "./methods/measurement-ordered-rollups.js";
+import { CANONICAL_ORDERED_ROLLUP_VERSION, MEASUREMENT_ORDERED_ROLLUP_VERSION } from "./methods/measurement-ordered-rollups.js";
 
-function cachedOrderedRanges(schema: string): string {
+function cachedOrderedRanges(schema: string, { measurements, canonical }: { measurements: string; canonical: boolean }): string {
+  const version = canonical ? CANONICAL_ORDERED_ROLLUP_VERSION : MEASUREMENT_ORDERED_ROLLUP_VERSION;
   const dirty = qualifiedName(schema, "measurement_ordered_rollup_dirty");
   const generations = qualifiedName(schema, "measurement_ordered_rollup_generations");
   const rollups = qualifiedName(schema, "measurement_ordered_rollups");
-  return `ordered_bounds AS (
+  return `ordered_clock AS MATERIALIZED (
+      SELECT date_bin(INTERVAL '1 day', clock_timestamp(), TIMESTAMPTZ '1970-01-01 00:00:00+00') AS day_start
+    ), ordered_bounds AS (
       SELECT date_bin(make_interval(secs => $8::INTEGER), $2::TIMESTAMPTZ,
           TIMESTAMPTZ '1970-01-01 00:00:00+00') AS from_bucket,
         date_bin(make_interval(secs => $8::INTEGER), $3::TIMESTAMPTZ,
@@ -19,6 +22,7 @@ function cachedOrderedRanges(schema: string): string {
     ), measurement_bounds AS (${measurementSeriesBoundsSql(schema, {
       requested: "requested_series", until: "$3::TIMESTAMPTZ",
       qualities: "$4::TEXT[]", excludeSynthetic: "$6::BOOLEAN",
+      measurements,
     })}
     ), history_limits AS (
       SELECT bounds.sensor_id, bounds.metric,
@@ -26,8 +30,7 @@ function cachedOrderedRanges(schema: string): string {
         LEAST(ordered_limits.full_to,
           bounds.last_at + CASE WHEN bounds.metric = 'power' THEN INTERVAL '15 minutes' ELSE INTERVAL '0' END
             + INTERVAL '1 microsecond',
-          date_bin(INTERVAL '1 day', clock_timestamp(),
-            TIMESTAMPTZ '1970-01-01 00:00:00+00')) AS history_to
+          (SELECT day_start FROM ordered_clock)) AS history_to
       FROM measurement_bounds bounds
       CROSS JOIN ordered_limits
       WHERE bounds.first_at IS NOT NULL AND bounds.last_at IS NOT NULL
@@ -39,27 +42,28 @@ function cachedOrderedRanges(schema: string): string {
           TIMESTAMPTZ '1970-01-01 00:00:00+00'),
         date_bin(INTERVAL '1 day', requested.history_to - INTERVAL '1 microsecond',
           TIMESTAMPTZ '1970-01-01 00:00:00+00'),
-        INTERVAL '1 day'
+        INTERVAL '24 hours'
       ) AS generated(day_start)
       WHERE requested.history_from < requested.history_to
-    ), pending AS (
-      SELECT requested.sensor_id, requested.metric,
-        count(*) FILTER (WHERE required.day_start IS NOT NULL AND (
-          dirty.sensor_id IS NULL OR generation.sensor_id IS NULL
-          OR GREATEST(dirty.current_seq, generation.current_seq) <> dirty.clean_seq
-          OR dirty.sealed_until IS NOT NULL
-        ))::BIGINT AS pending_days
-      FROM requested_series requested
-      LEFT JOIN required_days required USING (sensor_id, metric)
+    ), pending_days AS (
+      SELECT required.*
+      FROM required_days required
       LEFT JOIN ${dirty} dirty
         ON dirty.sensor_id = required.sensor_id AND dirty.metric = required.metric
         AND dirty.day_start = required.day_start
         AND dirty.bucket_seconds = $8::INTEGER
         AND dirty.quality_mask = $7::SMALLINT
         AND dirty.source_scope = CASE WHEN $6::BOOLEAN THEN 'real' ELSE 'all' END
+        AND dirty.built_algorithm_version = ${version}
       LEFT JOIN ${generations} generation
         ON generation.sensor_id = required.sensor_id AND generation.metric = required.metric
         AND generation.day_start = required.day_start
+      WHERE dirty.sensor_id IS NULL OR generation.sensor_id IS NULL
+        OR GREATEST(dirty.current_seq, generation.current_seq) <> dirty.clean_seq
+        OR dirty.sealed_until IS NOT NULL
+    ), pending AS (
+      SELECT requested.sensor_id, requested.metric, count(pending_days.day_start)::BIGINT AS pending_days
+      FROM requested_series requested LEFT JOIN pending_days USING (sensor_id, metric)
       GROUP BY requested.sensor_id, requested.metric
     ), preparation AS MATERIALIZED (
       -- The enqueue prepares every day this read needs, plus the active day
@@ -71,15 +75,12 @@ function cachedOrderedRanges(schema: string): string {
           AND LEAST($3::TIMESTAMPTZ,
             bounds.last_at + CASE WHEN bounds.metric = 'power' THEN INTERVAL '15 minutes' ELSE INTERVAL '0' END
               + INTERVAL '1 microsecond',
-            date_bin(INTERVAL '1 day', clock_timestamp(),
-              TIMESTAMPTZ '1970-01-01 00:00:00+00') + INTERVAL '1 day')
-            > GREATEST($2::TIMESTAMPTZ, bounds.first_at, date_bin(INTERVAL '1 day', clock_timestamp(),
-              TIMESTAMPTZ '1970-01-01 00:00:00+00'))
+            (SELECT day_start FROM ordered_clock) + INTERVAL '24 hours')
+            > GREATEST($2::TIMESTAMPTZ, bounds.first_at, (SELECT day_start FROM ordered_clock))
           AND NOT EXISTS (
             SELECT 1 FROM ${dirty} dirty
             WHERE dirty.sensor_id = bounds.sensor_id AND dirty.metric = bounds.metric
-              AND dirty.day_start = date_bin(INTERVAL '1 day', clock_timestamp(),
-                TIMESTAMPTZ '1970-01-01 00:00:00+00')
+              AND dirty.day_start = (SELECT day_start FROM ordered_clock)
               AND dirty.bucket_seconds = $8::INTEGER
               AND dirty.quality_mask = $7::SMALLINT
               AND dirty.source_scope = CASE WHEN $6::BOOLEAN THEN 'real' ELSE 'all' END
@@ -104,14 +105,13 @@ function cachedOrderedRanges(schema: string): string {
       CROSS JOIN LATERAL (
         SELECT rollup.* FROM ${rollups} rollup
         WHERE rollup.sensor_id = requested.sensor_id AND rollup.metric = requested.metric
-          AND rollup.algorithm_version = ${MEASUREMENT_ORDERED_ROLLUP_VERSION}
+          AND rollup.algorithm_version = ${version}
           AND rollup.quality_mask = $7::SMALLINT
           AND rollup.source_scope = CASE WHEN $6::BOOLEAN THEN 'real' ELSE 'all' END
           AND rollup.bucket_seconds = $8::INTEGER
           AND rollup.bucket_start >= ordered_limits.full_from
           AND rollup.bucket_start < ordered_limits.full_to
-          AND rollup.day_start <= date_bin(INTERVAL '1 day', clock_timestamp(),
-            TIMESTAMPTZ '1970-01-01 00:00:00+00')
+          AND rollup.day_start <= (SELECT day_start FROM ordered_clock)
         OFFSET 0
       ) rollup
       JOIN ${dirty} dirty
@@ -120,6 +120,7 @@ function cachedOrderedRanges(schema: string): string {
         AND dirty.bucket_seconds = rollup.bucket_seconds
         AND dirty.quality_mask = rollup.quality_mask
         AND dirty.source_scope = rollup.source_scope
+        AND dirty.built_algorithm_version = ${version}
       JOIN ${generations} generation
         ON generation.sensor_id = dirty.sensor_id AND generation.metric = dirty.metric
         AND generation.day_start = dirty.day_start
@@ -127,8 +128,7 @@ function cachedOrderedRanges(schema: string): string {
         AND rollup.generation = GREATEST(dirty.current_seq, generation.current_seq)
         -- A past day needs whole-day states; the active day's sealed states
         -- cover only buckets that closed before its seal.
-        AND CASE WHEN dirty.day_start < date_bin(INTERVAL '1 day', clock_timestamp(),
-            TIMESTAMPTZ '1970-01-01 00:00:00+00')
+        AND CASE WHEN dirty.day_start < (SELECT day_start FROM ordered_clock)
           THEN dirty.sealed_until IS NULL
           ELSE rollup.bucket_start + make_interval(secs => $8::INTEGER) <= dirty.sealed_until END
     ), active_seals AS (
@@ -138,11 +138,11 @@ function cachedOrderedRanges(schema: string): string {
           ON generation.sensor_id = dirty.sensor_id AND generation.metric = dirty.metric
           AND generation.day_start = dirty.day_start
         WHERE dirty.sensor_id = requested.sensor_id AND dirty.metric = requested.metric
-          AND dirty.day_start = date_bin(INTERVAL '1 day', clock_timestamp(),
-            TIMESTAMPTZ '1970-01-01 00:00:00+00')
+          AND dirty.day_start = (SELECT day_start FROM ordered_clock)
           AND dirty.bucket_seconds = $8::INTEGER
           AND dirty.quality_mask = $7::SMALLINT
           AND dirty.source_scope = CASE WHEN $6::BOOLEAN THEN 'real' ELSE 'all' END
+          AND dirty.built_algorithm_version = ${version}
           AND dirty.sealed_until IS NOT NULL
           AND GREATEST(dirty.current_seq, generation.current_seq) = dirty.clean_seq
       ) AS sealed_until
@@ -157,13 +157,16 @@ function cachedOrderedRanges(schema: string): string {
       FROM ordered_limits CROSS JOIN active_seals seal
       UNION ALL
       SELECT seal.sensor_id, seal.metric, GREATEST(ordered_limits.full_from, $2::TIMESTAMPTZ,
-          COALESCE(seal.sealed_until, date_bin(INTERVAL '1 day', clock_timestamp(),
-            TIMESTAMPTZ '1970-01-01 00:00:00+00'))),
+          COALESCE(seal.sealed_until, (SELECT day_start FROM ordered_clock))),
         LEAST(ordered_limits.full_to, $3::TIMESTAMPTZ)
       FROM ordered_limits CROSS JOIN active_seals seal
       UNION ALL
       SELECT seal.sensor_id, seal.metric, GREATEST(ordered_limits.full_to, $2::TIMESTAMPTZ), $3::TIMESTAMPTZ
       FROM ordered_limits CROSS JOIN active_seals seal
+      ${canonical ? `UNION ALL
+      SELECT pending.sensor_id, pending.metric, GREATEST(ordered_limits.full_from, pending.day_start),
+        LEAST(ordered_limits.full_to, pending.day_start + INTERVAL '24 hours')
+      FROM ordered_limits CROSS JOIN pending_days pending` : ""}
     )`;
 }
 
@@ -206,10 +209,8 @@ function cachedOrderedCounts(schema: string): string {
       -- materialized before its last observation arrived; as on past days,
       -- this relies on contiguous aggregate refresh windows.
       SELECT bounds.sensor_id, bounds.metric, hour_limits.full_from,
-        CASE WHEN bounds.last_bucket >= date_bin(INTERVAL '1 day', clock_timestamp(),
-            TIMESTAMPTZ '1970-01-01 00:00:00+00') THEN bounds.last_bucket
-          ELSE LEAST(hour_limits.full_to, date_bin(INTERVAL '1 day', clock_timestamp(),
-            TIMESTAMPTZ '1970-01-01 00:00:00+00')) END AS full_to
+        CASE WHEN bounds.last_bucket >= (SELECT day_start FROM ordered_clock) THEN bounds.last_bucket
+          ELSE LEAST(hour_limits.full_to, (SELECT day_start FROM ordered_clock)) END AS full_to
       FROM aggregate_count_bounds bounds
       CROSS JOIN hour_limits
     ), hour_count_ranges AS (
@@ -280,9 +281,9 @@ function cachedOrderedCounts(schema: string): string {
     )`;
 }
 
-export type OrderedAnalyticsSource = "cached" | "canonical" | "verified";
+export type OrderedAnalyticsSource = "cached" | "canonical-cached" | "canonical" | "verified";
 
-/** Prepared compatibility and verified reads derive ordered states from their selected observations. */
+/** Prepared compatibility reads combine certified states with canonical raw samples. */
 export function orderedAnalyticsSources(schema: string, { source, measurements }: {
   source: OrderedAnalyticsSource;
   measurements: string;
@@ -290,7 +291,7 @@ export function orderedAnalyticsSources(schema: string, { source, measurements }
   if (source === "cached") {
     return {
       modeFilter: "",
-      ranges: cachedOrderedRanges(schema),
+      ranges: cachedOrderedRanges(schema, { measurements, canonical: false }),
       cachedStates: "SELECT * FROM closed_states UNION ALL ",
       counts: cachedOrderedCounts(schema),
       coverage: "COALESCE(pending.pending_days, 0) = 0 AND bool_and(count_coverage.complete) AS coverage_complete, preparation.required AS preparation_required",
@@ -299,14 +300,7 @@ export function orderedAnalyticsSources(schema: string, { source, measurements }
     };
   }
   const modeFilter = source === "verified" ? "AND sample.data_mode = $7::TEXT" : "AND $7::SMALLINT > 0";
-  return {
-    modeFilter,
-    ranges: `edge_and_current_ranges AS (
-      SELECT sensor_id, metric, $2::TIMESTAMPTZ AS raw_from, $3::TIMESTAMPTZ AS raw_to
-      FROM requested_series
-    )`,
-    cachedStates: "",
-    counts: `excluded_counts AS (
+  const counts = `excluded_counts AS (
       SELECT sample.sensor_id, sample.metric, count(*)::BIGINT AS sample_count
       FROM requested_series requested
       JOIN ${measurements} sample USING (sensor_id, metric)
@@ -315,7 +309,26 @@ export function orderedAnalyticsSources(schema: string, { source, measurements }
         AND (NOT $6::BOOLEAN OR sample.source NOT IN ('mock', 'replay'))
         ${modeFilter}
       GROUP BY sample.sensor_id, sample.metric
+    )`;
+  if (source === "canonical-cached") {
+    return {
+      modeFilter,
+      counts,
+      ranges: cachedOrderedRanges(schema, { measurements, canonical: true }),
+      cachedStates: "SELECT * FROM closed_states UNION ALL ",
+      coverage: "TRUE AS coverage_complete, preparation.required AS preparation_required",
+      coverageJoins: "JOIN preparation USING (sensor_id, metric)",
+      coverageGroup: ", preparation.required",
+    };
+  }
+  return {
+    modeFilter,
+    ranges: `edge_and_current_ranges AS (
+      SELECT sensor_id, metric, $2::TIMESTAMPTZ AS raw_from, $3::TIMESTAMPTZ AS raw_to
+      FROM requested_series
     )`,
+    cachedStates: "",
+    counts,
     coverage: "TRUE AS coverage_complete, FALSE AS preparation_required",
     coverageJoins: "",
     coverageGroup: "",

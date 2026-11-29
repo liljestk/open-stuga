@@ -235,7 +235,7 @@ async function executeOrderedRollup(
   if (series.length === 0) return { series: [], summary: [] };
   const { dataMode } = query;
   const source = dataMode !== undefined ? "verified"
-    : await hasModeScopedMeasurementIdentity(store, query) ? "canonical" : "cached";
+    : await hasModeScopedMeasurementIdentity(store, query) ? "canonical-cached" : "cached";
   const mask = qualityMask(query.qualities);
   const sourceScope = query.excludeSynthetic === true ? "real" : "all";
   const orderedSeconds = orderedSecondsFor(query.resolution, series);
@@ -260,13 +260,13 @@ async function executeOrderedRollup(
   ], query).catch(async (error: unknown) => {
     // Without the read's plan, prepare the variants anyway so a read that
     // keeps failing still lets the worker materialize them.
-    if (source === "cached" && !query.signal?.aborted) await enqueue(series).catch(() => undefined);
+    if (source !== "verified" && !query.signal?.aborted) await enqueue(series).catch(() => undefined);
     throw error;
   });
   // Reads write only when their stored variants are missing or not clean.
   const unprepared = new Set(result.rows.filter((row) => row.preparation_required === true)
     .map((row) => JSON.stringify([row.sensor_id, row.metric])));
-  if (source === "cached" && unprepared.size > 0) {
+  if (unprepared.size > 0) {
     await enqueue(series.filter((item) => unprepared.has(seriesKey(item))));
   }
   assertReadableRows(result.rows, true);

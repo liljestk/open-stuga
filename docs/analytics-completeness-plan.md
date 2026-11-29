@@ -133,17 +133,21 @@ unclassified rows that have no verified counterpart. Selection precedes
 pagination, quality filters and query-time bucketing. Prepared archive history
 charts use raw buckets until compatibility aggregates have been rebuilt.
 Prepared archive Analytics rollups also use canonical observations for display
-and summaries, including ordered counters and time-weighted means. They skip
-legacy cached states until the aggregate migration is complete. Thermal and
-moisture history likewise select canonical observations before weighting, and
+and summaries. Ordered counters and time-weighted means reuse current
+canonical states and read pending days, partial buckets and the open tail
+from canonical observations. Quality exclusion counts still read canonical
+observations, while mergeable rollups await the compatibility aggregate
+migration. Thermal and moisture history likewise select canonical
+observations before weighting, and
 fixed-interval reads use the same selection across complete buckets. Energy
 and power costs on prepared stores select canonical observations before
 quality filtering, predecessor selection and price allocation. Prepared
 archive cost queries use rebuilt canonical ordered states once their algorithm
 version and write generation are current. Pending or invalidated cost variants
-fall back to canonical rows while the worker rebuilds them. Analytics readers
-still need to use the rebuilt states. Compatibility aggregate migration and
-production cutover validation also remain open.
+fall back to canonical rows while the worker rebuilds them. Compatibility
+aggregate migration and production cutover validation remain open. A rehearsal
+on TimescaleDB 2.28.3 rejected direct continuous aggregates over the canonical
+subquery, its view, and a self-join of the measurement hypertable.
 
 Still to implement:
 

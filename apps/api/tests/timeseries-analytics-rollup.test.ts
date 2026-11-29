@@ -105,7 +105,7 @@ describe("TimeseriesStore analytics rollup", () => {
     expect(rollup.text).toContain("measurement_ordered_rollups");
     expect(rollup.text).toContain("measurement_ordered_rollup_generations");
     expect(rollup.text).toContain("required_days AS");
-    expect(rollup.text).toContain("required.day_start IS NOT NULL");
+    expect(rollup.text).toContain("count(pending_days.day_start)");
     expect(rollup.text).toContain("dirty.day_start = required.day_start");
     expect(rollup.text).toContain("dirty.sensor_id IS NULL OR generation.sensor_id IS NULL");
     expect(rollup.text).toContain("GREATEST(dirty.current_seq, generation.current_seq)");
