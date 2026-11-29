@@ -15,8 +15,8 @@ import type {
 } from "../../types.js";
 import { timestamp } from "../support/query-values.js";
 import { registerTimeseriesStoreMethods, type TimeseriesStoreInternals } from "../core.js";
-import { mergeableAnalyticsSql, orderedAnalyticsSql } from "../measurement-analytics-rollup-sql.js";
-import { freshnessReady } from "../verified-aggregate-freshness.js";
+import { mergeableAnalyticsSql, orderedAnalyticsSql, type MergeableAnalyticsSource } from "../measurement-analytics-rollup-sql.js";
+import { freshnessReady } from "../measurement-aggregate-freshness.js";
 import { postgresErrorCode } from "./connection.js";
 import { hasModeScopedMeasurementIdentity } from "../measurement-identity.js";
 
@@ -200,15 +200,17 @@ async function executeMergeableRollup(
     MEASUREMENT_ANALYTICS_BUCKETS[base].interval,
     ...modeParameters,
   ];
-  const source = dataMode !== undefined ? "verified-raw"
-    : await hasModeScopedMeasurementIdentity(store, query) ? "canonical-raw" : "compatibility";
-  const cached = dataMode !== undefined
+  const scope = dataMode !== undefined ? "verified"
+    : await hasModeScopedMeasurementIdentity(store, query) ? "canonical" : undefined;
+  const source = scope === undefined ? "compatibility" : `${scope}-raw` as const;
+  const cachedSource = scope !== undefined
     && Date.parse(query.to) - Date.parse(query.from) >= 86_400_000
-    && await freshnessReady(store, query, measurementAnalyticsAggregateName(base, "verified"));
-  const read = (selected: typeof source | "verified-cached") => store.__query<MeasurementAnalyticsRow>(
+    && await freshnessReady(store, query, { scope, aggregate: measurementAnalyticsAggregateName(base, scope) })
+    ? `${scope}-cached` as const : null;
+  const read = (selected: MergeableAnalyticsSource) => store.__query<MeasurementAnalyticsRow>(
     mergeableAnalyticsSql(store.schema, base, selected), params, query,
   );
-  const result = cached ? await read("verified-cached").catch((error: unknown) => {
+  const result = cachedSource ? await read(cachedSource).catch((error: unknown) => {
     if (postgresErrorCode(error) !== "42P01") throw error;
     return read(source);
   }) : await read(source);

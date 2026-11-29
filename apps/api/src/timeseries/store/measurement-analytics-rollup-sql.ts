@@ -1,6 +1,7 @@
 import { measurementAnalyticsAggregateName, qualifiedName, type MeasurementAnalyticsBaseBucket } from "../schema.js";
 import { orderedAnalyticsSources, type OrderedAnalyticsSource } from "./measurement-ordered-analytics-sources.js";
 import { measurementCompatibilityRelation } from "../../telemetry/measurement-compatibility.js";
+import { measurementFreshnessRelations, type MaterializedMeasurementScope } from "./measurement-aggregate-freshness.js";
 
 function cachedAnalyticsSources(schema: string, base: MeasurementAnalyticsBaseBucket): string {
   const measurements = qualifiedName(schema, "measurement_samples");
@@ -95,38 +96,41 @@ function cachedAnalyticsSources(schema: string, base: MeasurementAnalyticsBaseBu
     )`;
 }
 
-const verifiedSourceProjection = `sample.sensor_id, sample.metric,
+const rawSourceProjection = `sample.sensor_id, sample.metric,
         date_bin($7::INTERVAL, sample.observed_at, TIMESTAMPTZ '1970-01-01 00:00:00+00') AS observed_bucket,
         sample.source, sample.quality, sample.canonical_unit,
         1::BIGINT AS sample_count, sample.value AS sum_value, sample.value AS minimum, sample.value AS maximum,
         sample.value AS last_value, sample.observed_at AS last_at`;
 
-const verifiedSourceFilter = `AND (NOT $6::BOOLEAN OR sample.source NOT IN ('mock', 'replay'))
-        AND sample.data_mode = $8::TEXT`;
+function materializedSourceFilter(canonical: boolean): string {
+  return `AND (NOT $6::BOOLEAN OR sample.source NOT IN ('mock', 'replay'))
+        ${canonical ? "" : "AND sample.data_mode = $8::TEXT"}`;
+}
 
 function rawAnalyticsSources(schema: string, canonical: boolean): string {
   const table = qualifiedName(schema, "measurement_samples");
   const measurements = canonical ? measurementCompatibilityRelation(table, "observed_at") : table;
-  const filter = canonical ? "AND (NOT $6::BOOLEAN OR sample.source NOT IN ('mock', 'replay'))" : verifiedSourceFilter;
   return `source_rows AS (
-      SELECT ${verifiedSourceProjection}
+      SELECT ${rawSourceProjection}
       FROM requested_series requested
       JOIN ${measurements} sample USING (sensor_id, metric)
       WHERE sample.observed_at >= $2::TIMESTAMPTZ AND sample.observed_at < $3::TIMESTAMPTZ
-        ${filter}
+        ${materializedSourceFilter(canonical)}
     )`;
 }
 
-function cachedVerifiedAnalyticsSources(schema: string, base: MeasurementAnalyticsBaseBucket): string {
-  const measurements = qualifiedName(schema, "measurement_samples");
-  const aggregate = qualifiedName(schema, measurementAnalyticsAggregateName(base, "verified"));
-  const freshness = qualifiedName(schema, "verified_measurement_aggregate_days");
+function cachedCertifiedAnalyticsSources(schema: string, base: MeasurementAnalyticsBaseBucket, scope: MaterializedMeasurementScope): string {
+  const canonical = scope === "canonical";
+  const table = qualifiedName(schema, "measurement_samples");
+  const measurements = canonical ? measurementCompatibilityRelation(table, "observed_at") : table;
+  const aggregate = qualifiedName(schema, measurementAnalyticsAggregateName(base, scope));
+  const { days, epoch } = measurementFreshnessRelations(schema, scope);
   const generation = qualifiedName(schema, "stugu_archive_generation");
-  const epoch = qualifiedName(schema, "verified_measurement_aggregate_epoch");
+  const filter = materializedSourceFilter(canonical);
   return `fresh_days AS MATERIALIZED (
       SELECT day.day_start::TIMESTAMP AT TIME ZONE 'UTC' AS start_at,
         (day.day_start + 1)::TIMESTAMP AT TIME ZONE 'UTC' AS end_at
-      FROM ${freshness} day JOIN ${generation} archive ON archive.id = 1 AND archive.generation = day.archive_generation
+      FROM ${days} day JOIN ${generation} archive ON archive.id = 1 AND archive.generation = day.archive_generation
       JOIN ${epoch} epoch ON epoch.id = 1 AND epoch.revision = day.delete_epoch
       WHERE day.day_start >= ($2::TIMESTAMPTZ AT TIME ZONE 'UTC')::DATE
         AND day.day_start < ($3::TIMESTAMPTZ AT TIME ZONE 'UTC')::DATE
@@ -146,25 +150,25 @@ function cachedVerifiedAnalyticsSources(schema: string, base: MeasurementAnalyti
         WHERE sample.sensor_id = requested.sensor_id AND sample.metric = requested.metric
           AND sample.bucket_start >= fresh_days.start_at AND sample.bucket_start < fresh_days.end_at
           AND sample.bucket_start >= $2::TIMESTAMPTZ AND sample.bucket_start < $3::TIMESTAMPTZ
-          ${verifiedSourceFilter}
+          ${filter}
         OFFSET 0
       ) sample
       UNION ALL
-      SELECT ${verifiedSourceProjection}
+      SELECT ${rawSourceProjection}
       FROM raw_ranges CROSS JOIN requested_series requested
       CROSS JOIN LATERAL (
         SELECT sample.* FROM ${measurements} sample
         WHERE sample.sensor_id = requested.sensor_id AND sample.metric = requested.metric
           AND sample.observed_at >= raw_ranges.raw_from AND sample.observed_at < raw_ranges.raw_to
           AND sample.observed_at >= $2::TIMESTAMPTZ AND sample.observed_at < $3::TIMESTAMPTZ
-          ${verifiedSourceFilter}
+          ${filter}
         OFFSET 0
       ) sample
       WHERE raw_ranges.raw_from < raw_ranges.raw_to
     )`;
 }
 
-export type MergeableAnalyticsSource = "compatibility" | "canonical-raw" | "verified-raw" | "verified-cached";
+export type MergeableAnalyticsSource = "compatibility" | "canonical-raw" | "canonical-cached" | "verified-raw" | "verified-cached";
 
 /**
  * Bound parameters, referenced by position across every CTE below:
@@ -189,7 +193,9 @@ export function mergeableAnalyticsSql(
 ): string {
   // Compatibility aggregates may already include unclassified observations.
   const sourceRows = source === "compatibility" ? cachedAnalyticsSources(schema, base)
-    : source === "verified-cached" ? cachedVerifiedAnalyticsSources(schema, base) : rawAnalyticsSources(schema, source === "canonical-raw");
+    : source === "verified-cached" ? cachedCertifiedAnalyticsSources(schema, base, "verified")
+    : source === "canonical-cached" ? cachedCertifiedAnalyticsSources(schema, base, "canonical")
+    : rawAnalyticsSources(schema, source === "canonical-raw");
   return `WITH requested_series AS (
       SELECT DISTINCT sensor_id, metric, aggregation
       FROM jsonb_to_recordset($1::JSONB)

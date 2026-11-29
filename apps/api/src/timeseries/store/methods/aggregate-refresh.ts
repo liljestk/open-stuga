@@ -1,4 +1,5 @@
 import type { PoolClient } from "pg";
+import { createCanonicalCollisionsSql, reconcileCanonicalCollisionsSql } from "../canonical-aggregate-collisions.js";
 import {
   buildMeasurementAnalyticsAggregateSql,
   MEASUREMENT_ANALYTICS_BUCKETS,
@@ -14,10 +15,14 @@ import type { ExtensionRow } from "../support/row-types.js";
 import { abortError, timestamp } from "../support/query-values.js";
 import { registerTimeseriesStoreMethods, type TimeseriesStoreInternals } from "../core.js";
 import { postgresErrorCode } from "./connection.js";
-import { freshnessReady, requestedFullUtcDaysSql, verifiedAggregateFreshnessSql } from "../verified-aggregate-freshness.js";
+import { hasModeScopedMeasurementIdentity } from "../measurement-identity.js";
+import {
+  freshnessReady, measurementAggregateFreshnessSql, measurementFreshnessRelations,
+  requestedFullUtcDaysSql, type MaterializedMeasurementScope,
+} from "../measurement-aggregate-freshness.js";
 
-type VerifiedRefresh = Extract<AggregateRefreshQuery, { scope: "verified" }>;
-type VerifiedRefreshSession = VerifiedRefresh & { client: PoolClient };
+type MaterializedRefresh = Extract<AggregateRefreshQuery, { scope: MaterializedMeasurementScope }>;
+type MaterializedRefreshSession = MaterializedRefresh & { client: PoolClient };
 
 interface FreshnessSnapshotRow {
   day_start: string;
@@ -27,6 +32,7 @@ interface FreshnessSnapshotRow {
 }
 
 const analyticsBuckets = Object.keys(MEASUREMENT_ANALYTICS_BUCKETS) as MeasurementAnalyticsBaseBucket[];
+const UTC_DAY_MS = 86_400_000;
 
 async function refreshContinuousAggregate(
   store: TimeseriesStoreInternals,
@@ -36,7 +42,7 @@ async function refreshContinuousAggregate(
   for (let attempt = 0; ; attempt += 1) {
     try {
       await store.__query(
-        "CALL refresh_continuous_aggregate($1::REGCLASS, $2::TIMESTAMPTZ, $3::TIMESTAMPTZ)",
+        `CALL refresh_continuous_aggregate($1::REGCLASS, $2::TIMESTAMPTZ, $3::TIMESTAMPTZ${query.scope === "canonical" ? ", force => TRUE" : ""})`,
         [qualifiedName(store.schema, aggregate), query.from ?? null, query.to ?? null],
         query,
       );
@@ -60,12 +66,11 @@ async function refreshContinuousAggregate(
   }
 }
 
-async function prepareFreshness(store: TimeseriesStoreInternals, query: VerifiedRefreshSession): Promise<FreshnessSnapshotRow[]> {
-  const days = qualifiedName(store.schema, "verified_measurement_aggregate_days");
+async function prepareFreshness(store: TimeseriesStoreInternals, query: MaterializedRefreshSession): Promise<FreshnessSnapshotRow[]> {
+  const { days, epoch } = measurementFreshnessRelations(store.schema, query.scope);
   const generation = qualifiedName(store.schema, "stugu_archive_generation");
-  const epoch = qualifiedName(store.schema, "verified_measurement_aggregate_epoch");
-  if (!await freshnessReady(store, query)) {
-    await store.__query(verifiedAggregateFreshnessSql(store.schema), [], query);
+  if (!await freshnessReady(store, query, { scope: query.scope })) {
+    await store.__query(measurementAggregateFreshnessSql(store.schema, query.scope), [], query);
   }
 
   // The conflict write waits for any earlier mutation of a covered day.
@@ -80,12 +85,11 @@ async function prepareFreshness(store: TimeseriesStoreInternals, query: Verified
 }
 
 async function publishFreshness(store: TimeseriesStoreInternals, input: {
-  query: VerifiedRefreshSession; snapshot: FreshnessSnapshotRow[];
+  query: MaterializedRefreshSession; snapshot: FreshnessSnapshotRow[];
 }): Promise<void> {
   if (input.snapshot.length === 0) return;
-  const days = qualifiedName(store.schema, "verified_measurement_aggregate_days");
+  const { days, epoch } = measurementFreshnessRelations(store.schema, input.query.scope);
   const generation = qualifiedName(store.schema, "stugu_archive_generation");
-  const epoch = qualifiedName(store.schema, "verified_measurement_aggregate_epoch");
   await store.__query(`UPDATE ${days} AS day SET archive_generation = snapshot.generation, delete_epoch = snapshot.delete_epoch
     FROM jsonb_to_recordset($1::JSONB) AS snapshot(day_start DATE, revision UUID, generation UUID, delete_epoch UUID)
     JOIN ${generation} AS current ON current.id = 1 AND current.generation = snapshot.generation
@@ -94,19 +98,22 @@ async function publishFreshness(store: TimeseriesStoreInternals, input: {
   [JSON.stringify(input.snapshot)], input.query);
 }
 
-async function refreshVerifiedWindows(store: TimeseriesStoreInternals, query: VerifiedRefreshSession): Promise<number> {
+async function refreshMaterializedWindows(store: TimeseriesStoreInternals, query: MaterializedRefreshSession): Promise<number> {
+  const { scope } = query;
   // Timescale refreshes whole buckets. Expand a caller's range to cover both edges.
   for (const bucket of analyticsBuckets) {
     query.signal?.throwIfAborted();
-    const name = measurementAnalyticsAggregateName(bucket, "verified");
+    const name = measurementAnalyticsAggregateName(bucket, scope);
     if (!await store.__isContinuousAggregate(name, query)) {
-      await store.__query(buildMeasurementAnalyticsAggregateSql(store.schema, bucket, "verified"), [], query);
+      await store.__query(buildMeasurementAnalyticsAggregateSql(store.schema, bucket, scope), [], query);
       if (!await store.__isContinuousAggregate(name, query)) {
-        throw new Error(`Could not provision verified telemetry aggregate ${name}`);
+        throw new Error(`Could not provision ${scope} telemetry aggregate ${name}`);
       }
     }
-    await store.__query(`CREATE INDEX IF NOT EXISTS ${quoteIdentifier(`${name}_series_mode_idx`)}
-      ON ${qualifiedName(store.schema, name)} (sensor_id, metric, data_mode, bucket_start DESC)`, [], query);
+    const indexColumns = scope === "verified" ? "sensor_id, metric, data_mode, bucket_start DESC" : "sensor_id, metric, bucket_start DESC";
+    const indexSuffix = scope === "verified" ? "series_mode_idx" : "series_idx";
+    await store.__query(`CREATE INDEX IF NOT EXISTS ${quoteIdentifier(`${name}_${indexSuffix}`)}
+      ON ${qualifiedName(store.schema, name)} (${indexColumns})`, [], query);
     const bounds = await store.__query<{ from: string | Date; to: string | Date }>(`SELECT
       date_bin($3::INTERVAL, $1::TIMESTAMPTZ AT TIME ZONE 'UTC',
         TIMESTAMP '1970-01-01 00:00:00') AT TIME ZONE 'UTC' AS "from",
@@ -121,15 +128,21 @@ async function refreshVerifiedWindows(store: TimeseriesStoreInternals, query: Ve
   return analyticsBuckets.length;
 }
 
-async function refreshVerifiedAggregates(store: TimeseriesStoreInternals, query: VerifiedRefresh): Promise<number> {
+async function refreshMaterializedAggregates(store: TimeseriesStoreInternals, query: MaterializedRefresh): Promise<number> {
   const client = await store.__connect(query.signal);
   try {
     const session = { ...query, client };
     // A session lock covers the independent Timescale refresh transactions.
     await store.__query("SELECT pg_advisory_lock(hashtextextended($1, 0))",
-      [`stugu:verified-aggregate-refresh:${store.schema}`], session);
+      [`stugu:${query.scope}-aggregate-refresh:${store.schema}`], session);
     const snapshot = await prepareFreshness(store, session);
-    const refreshed = await refreshVerifiedWindows(store, session);
+    if (query.scope === "canonical") {
+      await store.__query(createCanonicalCollisionsSql(store.schema), [], session);
+      // A collision-only change does not invalidate the Timescale view. The
+      // forced refresh follows reconciliation while the days are uncertified.
+      await store.__query(reconcileCanonicalCollisionsSql(store.schema), [query.from, query.to], session);
+    }
+    const refreshed = await refreshMaterializedWindows(store, session);
     await publishFreshness(store, { query: session, snapshot });
     return refreshed;
   } finally {
@@ -138,15 +151,23 @@ async function refreshVerifiedAggregates(store: TimeseriesStoreInternals, query:
   }
 }
 
-async function nextVerifiedDay(store: TimeseriesStoreInternals, control: QueryControl): Promise<string> {
-  const days = qualifiedName(store.schema, "verified_measurement_aggregate_days");
+async function nextMaterializedDay(store: TimeseriesStoreInternals, scope: MaterializedMeasurementScope, control: QueryControl): Promise<string> {
+  const { days, epoch } = measurementFreshnessRelations(store.schema, scope);
   const archive = qualifiedName(store.schema, "stugu_archive_generation");
-  const epoch = qualifiedName(store.schema, "verified_measurement_aggregate_epoch");
   const today = "(clock_timestamp() AT TIME ZONE 'UTC')::DATE";
   const yesterday = `SELECT ${today} - 1 AS day_start`;
-  const latest = await freshnessReady(store, control)
+  const canonical = scope === "canonical";
+  const historicalDays = canonical ? `UNION
+      SELECT chunk.first_day + offset_day FROM (
+        SELECT (range_start AT TIME ZONE 'UTC')::DATE AS first_day,
+          LEAST(${today} - 1, ((range_end AT TIME ZONE 'UTC') - INTERVAL '1 microsecond')::DATE) AS last_day
+        FROM timescaledb_information.chunks WHERE hypertable_schema = $1 AND hypertable_name = 'measurement_samples'
+          AND range_start IS NOT NULL
+      ) chunk CROSS JOIN LATERAL generate_series(0, chunk.last_day - chunk.first_day) AS offset_day` : "";
+  const ready = await freshnessReady(store, control, { scope });
+  const latest = ready
     ? `SELECT candidate.day_start
-      FROM (SELECT day_start FROM ${days} WHERE day_start < ${today} UNION ${yesterday}) candidate
+      FROM (SELECT day_start FROM ${days} WHERE day_start < ${today} UNION ${yesterday} ${historicalDays}) candidate
       LEFT JOIN ${days} day USING (day_start)
       CROSS JOIN ${archive} archive CROSS JOIN ${epoch} epoch
       WHERE archive.id = 1 AND epoch.id = 1 AND (
@@ -154,45 +175,58 @@ async function nextVerifiedDay(store: TimeseriesStoreInternals, control: QueryCo
       ) ORDER BY candidate.day_start DESC LIMIT 1`
     : yesterday;
   const result = await store.__query<{ day: string }>(
-    `SELECT to_char(day_start, 'YYYY-MM-DD') AS day FROM (${latest}) selected`, [], control,
+    `SELECT to_char(day_start, 'YYYY-MM-DD') AS day FROM (${latest}) selected`, ready && canonical ? [store.schema] : [], control,
   );
   return result.rows[0]?.day ?? "";
+}
+
+async function refreshNextDay(store: TimeseriesStoreInternals, scope: MaterializedMeasurementScope, control: QueryControl): Promise<boolean> {
+  const day = await nextMaterializedDay(store, scope, control);
+  if (!day) return false;
+  const from = `${day}T00:00:00.000Z`;
+  const to = new Date(Date.parse(from) + UTC_DAY_MS).toISOString();
+  return (await store.refreshMeasurementAggregates({ ...control, scope, from, to })) > 0;
 }
 
 declare module "../core.js" {
   interface TimeseriesStoreInternals {
     refreshMeasurementAggregates(query?: AggregateRefreshQuery): Promise<number>;
     refreshNextVerifiedMeasurementDay(control?: QueryControl): Promise<boolean>;
+    refreshNextCanonicalMeasurementDay(control?: QueryControl): Promise<boolean>;
   }
 
   interface TimeseriesStoreCore {
     refreshMeasurementAggregates(query?: AggregateRefreshQuery): Promise<number>;
     refreshNextVerifiedMeasurementDay(control?: QueryControl): Promise<boolean>;
+    refreshNextCanonicalMeasurementDay(control?: QueryControl): Promise<boolean>;
   }
 }
 
 registerTimeseriesStoreMethods({
   async refreshNextVerifiedMeasurementDay(this: TimeseriesStoreInternals, control: QueryControl = {}): Promise<boolean> {
-    const day = await nextVerifiedDay(this, control);
-    if (!day) return false;
-    const from = `${day}T00:00:00.000Z`;
-    const to = new Date(Date.parse(from) + 86_400_000).toISOString();
-    return (await this.refreshMeasurementAggregates({ ...control, scope: "verified", from, to })) > 0;
+    return refreshNextDay(this, "verified", control);
   },
-  /** Refresh compatibility rollups or explicitly prepare and refresh verified aggregates. */
+  async refreshNextCanonicalMeasurementDay(this: TimeseriesStoreInternals, control: QueryControl = {}): Promise<boolean> {
+    return await hasModeScopedMeasurementIdentity(this, control) && refreshNextDay(this, "canonical", control);
+  },
+  /** Refresh compatibility rollups or explicitly prepare and refresh certified aggregates. */
   async refreshMeasurementAggregates(this: TimeseriesStoreInternals, query: AggregateRefreshQuery = {}): Promise<number> {
-    if (query.scope === "verified") {
+    if (query.scope === "verified" || query.scope === "canonical") {
       const from = Date.parse(query.from);
       const to = Date.parse(query.to);
       if (!Number.isFinite(from) || !Number.isFinite(to) || from >= to) {
-        throw new RangeError("Verified aggregate refresh requires a finite, increasing range");
+        throw new RangeError("Certified aggregate refresh requires a finite, increasing range");
+      }
+      if (query.scope === "canonical" && (from % UTC_DAY_MS !== 0 || to % UTC_DAY_MS !== 0)) {
+        throw new RangeError("Canonical aggregate refresh requires complete UTC days");
       }
     }
     const extension = await this.__query<ExtensionRow>(`SELECT (
       SELECT extversion FROM pg_extension WHERE extname = 'timescaledb'
     ) AS timescale_version`, [], query);
     if (!extension.rows[0]?.timescale_version) return 0;
-    if (query.scope === "verified") return refreshVerifiedAggregates(this, query);
+    if (query.scope === "canonical" && !await hasModeScopedMeasurementIdentity(this, query)) return 0;
+    if (query.scope === "verified" || query.scope === "canonical") return refreshMaterializedAggregates(this, query);
 
     const aggregates = [
       ...(Object.keys(MEASUREMENT_BUCKETS) as Array<keyof typeof MEASUREMENT_BUCKETS>).map(measurementAggregateName),

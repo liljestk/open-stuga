@@ -92,12 +92,18 @@ export function createTelemetryServices(context: CoreDataServices) {
   const adaptiveCollection = new AdaptiveCollectionWorker({
     database: context.database, limiter: analyticsWorkLimiter, admit: admitLowPriority, systemErrorLog: context.systemErrorLog,
   });
+  let preferCanonicalRefresh = true;
   const telemetryOrderedRollups = timeseries ? new TelemetryOrderedRollupWorker(timeseries, {
     ready: () => ["syncing", "ready"].includes(telemetryArchive!.status().phase),
-    refreshVerified: (signal) => analyticsWorkLimiter.runLowPriority("verified-aggregate-refresh", async () => {
+    refreshAggregates: (signal) => analyticsWorkLimiter.runLowPriority("measurement-aggregate-refresh", async () => {
       if (!telemetryArchive!.status().caughtUp || !await admitLowPriority()) return;
       signal.throwIfAborted();
-      await timeseries.refreshNextVerifiedMeasurementDay({ signal, timeoutMs: 15_000 });
+      const control = { signal, timeoutMs: 15_000 };
+      const canonicalFirst = preferCanonicalRefresh;
+      preferCanonicalRefresh = !canonicalFirst;
+      if (canonicalFirst && await timeseries.refreshNextCanonicalMeasurementDay(control)) return;
+      const verified = await timeseries.refreshNextVerifiedMeasurementDay(control);
+      if (!canonicalFirst && !verified) await timeseries.refreshNextCanonicalMeasurementDay(control);
     }, signal),
   }) : null;
   const derivedAnalytics = new DerivedAnalyticsCoordinator(

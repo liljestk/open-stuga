@@ -2,21 +2,24 @@ import { qualifiedName } from "../schema.js";
 import type { QueryControl } from "../types.js";
 import type { TimeseriesStoreInternals } from "./core.js";
 
-const mutationSources = [
-  { event: "INSERT", rows: "NEW TABLE AS new_samples", days: "SELECT observed_at FROM new_samples WHERE data_mode IN ('demo','live')" },
-  { event: "UPDATE", rows: "OLD TABLE AS old_samples NEW TABLE AS new_samples", days: `SELECT observed_at FROM old_samples WHERE data_mode IN ('demo','live')
-        UNION ALL SELECT observed_at FROM new_samples WHERE data_mode IN ('demo','live')` },
-] as const;
+export type MaterializedMeasurementScope = "verified" | "canonical";
 
-const verifiedAggregateTriggers = [...mutationSources.map(({ event }) => `verified_aggregates_${event.toLowerCase()}`),
-  "verified_aggregates_delete", "verified_aggregates_truncate"];
+export function measurementFreshnessRelations(schema: string, scope: MaterializedMeasurementScope) {
+  return {
+    days: qualifiedName(schema, `${scope}_measurement_aggregate_days`),
+    epoch: qualifiedName(schema, `${scope}_measurement_aggregate_epoch`),
+  };
+}
 
-export async function freshnessReady(store: TimeseriesStoreInternals, control: QueryControl, aggregate?: string): Promise<boolean> {
+export async function freshnessReady(store: TimeseriesStoreInternals, control: QueryControl, {
+  scope = "verified", aggregate,
+}: { scope?: MaterializedMeasurementScope; aggregate?: string } = {}): Promise<boolean> {
+  const { days, epoch } = measurementFreshnessRelations(store.schema, scope);
   const values = [
-    qualifiedName(store.schema, "verified_measurement_aggregate_days"),
+    days,
     qualifiedName(store.schema, "measurement_samples"),
-    verifiedAggregateTriggers,
-    qualifiedName(store.schema, "verified_measurement_aggregate_epoch"),
+    ["insert", "update", "delete", "truncate"].map((event) => `${scope}_aggregates_${event}`),
+    epoch,
     ...(aggregate === undefined ? [] : [qualifiedName(store.schema, aggregate)]),
   ];
   const relationCheck = aggregate === undefined ? "" : "AND to_regclass($5) IS NOT NULL";
@@ -28,10 +31,15 @@ export async function freshnessReady(store: TimeseriesStoreInternals, control: Q
   return result.rows[0]?.configured === true;
 }
 
-export function verifiedAggregateFreshnessSql(schema: string): string {
-  const days = qualifiedName(schema, "verified_measurement_aggregate_days");
-  const epoch = qualifiedName(schema, "verified_measurement_aggregate_epoch");
+export function measurementAggregateFreshnessSql(schema: string, scope: MaterializedMeasurementScope): string {
+  const { days, epoch } = measurementFreshnessRelations(schema, scope);
   const samples = qualifiedName(schema, "measurement_samples");
+  const eligible = scope === "verified" ? "WHERE data_mode IN ('demo','live')" : "";
+  const mutationSources = [
+    { event: "INSERT", rows: "NEW TABLE AS new_samples", days: `SELECT observed_at FROM new_samples ${eligible}` },
+    { event: "UPDATE", rows: "OLD TABLE AS old_samples NEW TABLE AS new_samples",
+      days: `SELECT observed_at FROM old_samples ${eligible} UNION ALL SELECT observed_at FROM new_samples ${eligible}` },
+  ];
   const createTrigger = ({ name, event, referencing, body }: {
     name: string; event: string; referencing: string; body: string;
   }) => {
@@ -57,13 +65,13 @@ export function verifiedAggregateFreshnessSql(schema: string): string {
   );
   INSERT INTO ${epoch} (id) VALUES (1) ON CONFLICT (id) DO NOTHING;
   ${mutationSources.map(({ event, rows, days: changed }) =>
-    createTrigger({ name: `verified_aggregates_${event.toLowerCase()}`, event, referencing: `REFERENCING ${rows}`, body: `
+    createTrigger({ name: `${scope}_aggregates_${event.toLowerCase()}`, event, referencing: `REFERENCING ${rows}`, body: `
       INSERT INTO ${days} (day_start)
       SELECT DISTINCT (observed_at AT TIME ZONE 'UTC')::DATE FROM (${changed}) changed
       ORDER BY 1
       ON CONFLICT (day_start) DO UPDATE SET revision = gen_random_uuid(), archive_generation = NULL` })).join("\n")}
   ${["DELETE", "TRUNCATE"].map((event) => createTrigger({
-    name: `verified_aggregates_${event.toLowerCase()}`, event, referencing: "",
+    name: `${scope}_aggregates_${event.toLowerCase()}`, event, referencing: "",
     // Timescale does not expose a transition table for DELETE.
     body: `UPDATE ${epoch} SET revision = gen_random_uuid() WHERE id = 1`,
   })).join("\n")}

@@ -135,10 +135,15 @@ charts use raw buckets until compatibility aggregates have been rebuilt.
 Prepared archive Analytics rollups also use canonical observations for display
 and summaries. Ordered counters and time-weighted means reuse current
 canonical states and read pending days, partial buckets and the open tail
-from canonical observations. Quality exclusion counts still read canonical
-observations, while mergeable rollups await the compatibility aggregate
-migration. Thermal and moisture history likewise select canonical
-observations before weighting, and
+from canonical observations. Ordered quality exclusion counts still read
+canonical observations. Prepared mergeable Analytics reads use certified
+continuous aggregates for complete UTC days and canonical rows for gaps and
+partial days. Maintenance reconciles colliding keys for each day before
+forcing its refresh. Inserts, corrections, deletion, and archive replacement
+invalidate the corresponding certificates. The gated worker alternates
+between canonical and verified aggregate maintenance and backfills retained
+canonical history one day at a time. Thermal and moisture history likewise
+select canonical observations before weighting, and
 fixed-interval reads use the same selection across complete buckets. Energy
 and power costs on prepared stores select canonical observations before
 quality filtering, predecessor selection and price allocation. Prepared

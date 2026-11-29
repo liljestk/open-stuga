@@ -4,7 +4,7 @@ const DEFAULT_IDLE_INTERVAL_MS = 5_000;
 const DEFAULT_BUSY_INTERVAL_MS = 250;
 const DEFAULT_RETRY_INTERVAL_MS = 30_000;
 const DEFAULT_BATCH_SIZE = 4;
-const VERIFIED_REFRESH_INTERVAL_MS = 300_000;
+const AGGREGATE_REFRESH_INTERVAL_MS = 300_000;
 
 /** Low-priority, single-lane maintenance for exact ordered analytics states. */
 export class TelemetryOrderedRollupWorker {
@@ -14,9 +14,9 @@ export class TelemetryOrderedRollupWorker {
   readonly #retryIntervalMs: number;
   readonly #batchSize: number;
   readonly #ready: () => boolean;
-  readonly #refreshVerified: ((signal: AbortSignal) => Promise<void>) | undefined;
+  readonly #refreshAggregates: ((signal: AbortSignal) => Promise<void>) | undefined;
   readonly #shutdown = new AbortController();
-  #nextVerifiedRefreshAt = 0;
+  #nextAggregateRefreshAt = 0;
   #timer: NodeJS.Timeout | null = null;
   #running: Promise<boolean> | null = null;
   #stopping = false;
@@ -27,7 +27,7 @@ export class TelemetryOrderedRollupWorker {
     retryIntervalMs?: number;
     batchSize?: number;
     ready?: () => boolean;
-    refreshVerified?: (signal: AbortSignal) => Promise<void>;
+    refreshAggregates?: (signal: AbortSignal) => Promise<void>;
   } = {}) {
     this.#store = store;
     this.#idleIntervalMs = Math.max(250, options.idleIntervalMs ?? DEFAULT_IDLE_INTERVAL_MS);
@@ -35,7 +35,7 @@ export class TelemetryOrderedRollupWorker {
     this.#retryIntervalMs = Math.max(1_000, options.retryIntervalMs ?? DEFAULT_RETRY_INTERVAL_MS);
     this.#batchSize = Math.max(1, Math.min(32, options.batchSize ?? DEFAULT_BATCH_SIZE));
     this.#ready = options.ready ?? (() => true);
-    this.#refreshVerified = options.refreshVerified;
+    this.#refreshAggregates = options.refreshAggregates;
   }
 
   start(): void {
@@ -82,14 +82,14 @@ export class TelemetryOrderedRollupWorker {
   async #cycle(): Promise<boolean> {
     if (!this.#ready()) return false;
     const moreOrdered = await this.#rebuildOrdered();
-    if (!this.#stopping) await this.#refreshVerifiedIfDue();
+    if (!this.#stopping) await this.#refreshAggregatesIfDue();
     return moreOrdered && !this.#stopping;
   }
 
-  async #refreshVerifiedIfDue(): Promise<void> {
-    if (!this.#refreshVerified || Date.now() < this.#nextVerifiedRefreshAt) return;
-    this.#nextVerifiedRefreshAt = Date.now() + VERIFIED_REFRESH_INTERVAL_MS;
-    await this.#refreshVerified(this.#shutdown.signal);
+  async #refreshAggregatesIfDue(): Promise<void> {
+    if (!this.#refreshAggregates || Date.now() < this.#nextAggregateRefreshAt) return;
+    this.#nextAggregateRefreshAt = Date.now() + AGGREGATE_REFRESH_INTERVAL_MS;
+    await this.#refreshAggregates(this.#shutdown.signal);
   }
 
   async #rebuildOrdered(): Promise<boolean> {

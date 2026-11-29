@@ -122,13 +122,18 @@ export const MEASUREMENT_ANALYTICS_BUCKETS = {
 } as const;
 
 export type MeasurementAnalyticsBaseBucket = keyof typeof MEASUREMENT_ANALYTICS_BUCKETS;
-export type MeasurementAnalyticsAggregateScope = "compatibility" | "verified";
+export type MeasurementAnalyticsAggregateScope = "compatibility" | "verified" | "canonical";
+export const CANONICAL_MEASUREMENT_COLLISIONS = "measurement_analytics_collisions";
 
 export function measurementAnalyticsAggregateName(
   bucket: MeasurementAnalyticsBaseBucket,
   scope: MeasurementAnalyticsAggregateScope = "compatibility",
 ): string {
-  const prefix = scope === "verified" ? "measurement_analytics_verified_v1" : "measurement_analytics_v2";
+  const prefix = {
+    compatibility: "measurement_analytics_v2",
+    verified: "measurement_analytics_verified_v1",
+    canonical: "measurement_analytics_canonical_v1",
+  }[scope];
   return `${prefix}_${MEASUREMENT_ANALYTICS_BUCKETS[bucket].suffix}`;
 }
 
@@ -625,29 +630,38 @@ export function buildMeasurementAnalyticsAggregateSql(
   const interval = MEASUREMENT_ANALYTICS_BUCKETS[bucket].interval;
   const aggregate = qualifiedName(schema, measurementAnalyticsAggregateName(bucket, scope));
   const measurements = qualifiedName(schema, "measurement_samples");
-  const verified = scope === "verified";
-  const modeDimension = verified ? "data_mode, " : "";
-  const modeFilter = verified ? "WHERE data_mode IN ('demo', 'live')" : "";
-  return `CREATE MATERIALIZED VIEW ${verified ? "IF NOT EXISTS " : ""}${aggregate}
+  const canonical = scope === "canonical";
+  const prefix = canonical ? "sample." : "";
+  const modeDimension = scope === "verified" ? "data_mode, " : "";
+  const source = canonical ? `${measurements} sample
+    LEFT JOIN ${qualifiedName(schema, CANONICAL_MEASUREMENT_COLLISIONS)} collision
+      ON collision.observed_at = sample.observed_at AND collision.sensor_id = sample.sensor_id
+      AND collision.metric = sample.metric AND collision.source = sample.source` : measurements;
+  const filter = {
+    compatibility: "",
+    verified: "WHERE data_mode IN ('demo', 'live')",
+    canonical: "WHERE sample.data_mode IS NOT NULL OR collision.sensor_id IS NULL",
+  }[scope];
+  return `CREATE MATERIALIZED VIEW ${scope === "compatibility" ? "" : "IF NOT EXISTS "}${aggregate}
     WITH (timescaledb.continuous, timescaledb.materialized_only = true)
     AS SELECT
-      ${modeDimension}sensor_id,
-      metric,
-      source,
+      ${modeDimension}${prefix}sensor_id,
+      ${prefix}metric,
+      ${prefix}source,
       quality,
       canonical_unit,
-      time_bucket(INTERVAL '${interval}', observed_at) AS bucket_start,
+      time_bucket(INTERVAL '${interval}', ${prefix}observed_at) AS bucket_start,
       count(*)::BIGINT AS sample_count,
       sum(value)::DOUBLE PRECISION AS sum_value,
       min(value)::DOUBLE PRECISION AS minimum,
       max(value)::DOUBLE PRECISION AS maximum,
-      first(value, observed_at)::DOUBLE PRECISION AS first_value,
-      min(observed_at) AS first_at,
-      last(value, observed_at)::DOUBLE PRECISION AS last_value,
-      max(observed_at) AS last_at
-    FROM ${measurements}
-    ${modeFilter}
-    GROUP BY ${modeDimension}sensor_id, metric, source, quality, canonical_unit,
-      time_bucket(INTERVAL '${interval}', observed_at)
+      first(value, ${prefix}observed_at)::DOUBLE PRECISION AS first_value,
+      min(${prefix}observed_at) AS first_at,
+      last(value, ${prefix}observed_at)::DOUBLE PRECISION AS last_value,
+      max(${prefix}observed_at) AS last_at
+    FROM ${source}
+    ${filter}
+    GROUP BY ${modeDimension}${prefix}sensor_id, ${prefix}metric, ${prefix}source, quality, canonical_unit,
+      time_bucket(INTERVAL '${interval}', ${prefix}observed_at)
     WITH NO DATA`;
 }

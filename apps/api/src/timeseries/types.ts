@@ -395,7 +395,7 @@ export interface OpeningStateSnapshotQuery extends QueryControl {
 
 export type AggregateRefreshQuery = QueryControl & (
   | { scope?: "compatibility"; from?: string; to?: string }
-  | { scope: "verified"; from: string; to: string }
+  | { scope: "verified" | "canonical"; from: string; to: string }
 );
 
 export interface TelemetryStoreOptions {

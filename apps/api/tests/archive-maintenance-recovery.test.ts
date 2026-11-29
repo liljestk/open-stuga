@@ -57,30 +57,30 @@ describe("archive maintenance recovery", () => {
 
   it("spaces verified refreshes, waits for archive readiness, and aborts on shutdown", async () => {
     let ready = false;
-    const refreshVerified = vi.fn<(signal: AbortSignal) => Promise<void>>()
+    const refreshAggregates = vi.fn<(signal: AbortSignal) => Promise<void>>()
       .mockResolvedValueOnce(undefined)
       .mockImplementationOnce(async (signal) => {
         await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
       });
     const ordered = new TelemetryOrderedRollupWorker({
       rebuildNextMeasurementOrderedRollup: async () => ({ processed: false }),
-    } as unknown as TimeseriesStore, { ready: () => ready, refreshVerified });
+    } as unknown as TimeseriesStore, { ready: () => ready, refreshAggregates });
     ordered.start();
     try {
       await vi.advanceTimersByTimeAsync(5_000);
-      expect(refreshVerified).not.toHaveBeenCalled();
+      expect(refreshAggregates).not.toHaveBeenCalled();
       ready = true;
       await vi.advanceTimersByTimeAsync(5_000);
-      expect(refreshVerified).toHaveBeenCalledTimes(1);
+      expect(refreshAggregates).toHaveBeenCalledTimes(1);
       await vi.advanceTimersByTimeAsync(295_000);
-      expect(refreshVerified).toHaveBeenCalledTimes(1);
+      expect(refreshAggregates).toHaveBeenCalledTimes(1);
       await vi.advanceTimersByTimeAsync(5_000);
-      expect(refreshVerified).toHaveBeenCalledTimes(2);
+      expect(refreshAggregates).toHaveBeenCalledTimes(2);
     } finally {
       await ordered.stop();
     }
-    expect(refreshVerified.mock.calls[1]?.[0].aborted).toBe(true);
+    expect(refreshAggregates.mock.calls[1]?.[0].aborted).toBe(true);
     await vi.advanceTimersByTimeAsync(300_000);
-    expect(refreshVerified).toHaveBeenCalledTimes(2);
+    expect(refreshAggregates).toHaveBeenCalledTimes(2);
   });
 });

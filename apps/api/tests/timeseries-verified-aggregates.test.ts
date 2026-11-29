@@ -1,7 +1,7 @@
 import { PGlite } from "@electric-sql/pglite";
 import { describe, expect, it, vi } from "vitest";
 import { FakePool, queryResult, storeFor } from "./timeseries-store-test-support.js";
-import { verifiedAggregateFreshnessSql } from "../src/timeseries/store/verified-aggregate-freshness.js";
+import { measurementAggregateFreshnessSql } from "../src/timeseries/store/measurement-aggregate-freshness.js";
 
 const from = "2026-07-18T12:01:30.000Z";
 const to = "2026-07-18T12:04:00.000Z";
@@ -87,7 +87,7 @@ describe("verified Timescale aggregate maintenance", () => {
           data_mode TEXT, sample_count BIGINT, sum_value DOUBLE PRECISION, minimum DOUBLE PRECISION,
           maximum DOUBLE PRECISION, last_value DOUBLE PRECISION, last_at TIMESTAMPTZ
         );`);
-      await postgres.exec(verifiedAggregateFreshnessSql("telemetry"));
+      await postgres.exec(measurementAggregateFreshnessSql("telemetry", "verified"));
       await postgres.exec(`INSERT INTO telemetry.measurement_samples VALUES
         ('sensor','temperature','2026-07-17T14:00Z','api','good','C',1,'live'),
         ('sensor','temperature','2026-07-18T12:00Z','api','good','C',10,'live'),
@@ -143,7 +143,7 @@ describe("verified Timescale aggregate maintenance", () => {
         scope: "verified", from: "2026-07-19T00:00:00.000Z", to: "2026-07-20T00:00:00.000Z",
       });
 
-      await postgres.exec(verifiedAggregateFreshnessSql("telemetry"));
+      await postgres.exec(measurementAggregateFreshnessSql("telemetry", "verified"));
       await postgres.exec(`INSERT INTO telemetry.measurement_samples VALUES
         ('2026-07-17T03:00Z', 'live'), ('2026-07-19T03:00Z', 'demo'), ('2026-07-20T00:30Z','live');
         UPDATE telemetry.verified_measurement_aggregate_days SET
