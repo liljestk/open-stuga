@@ -3,6 +3,7 @@ import type { QueryControl } from "../types.js";
 import type { TimeseriesStoreInternals } from "./core.js";
 
 export type MaterializedMeasurementScope = "verified" | "canonical";
+export type CompatibilityAggregateSource = "legacy" | "canonical-raw" | "canonical-cached";
 
 export function measurementFreshnessRelations(schema: string, scope: MaterializedMeasurementScope) {
   return {

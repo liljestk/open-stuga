@@ -144,9 +144,10 @@ partial days. Maintenance reconciles colliding keys for each day before
 forcing its refresh. Inserts, corrections, deletion, and archive replacement
 invalidate the corresponding certificates. The gated worker alternates
 between canonical and verified aggregate maintenance and backfills retained
-canonical history one day at a time. Thermal and moisture history likewise
-select canonical observations before weighting, and
-fixed-interval reads use the same selection across complete buckets. Energy
+canonical history one day at a time. Thermal and moisture history apply the
+same quality weighting to certified aggregate groups and canonical source
+readings. Fixed-interval reads also use certified days while preserving the
+whole final bucket and UTC day boundaries. Energy
 and power costs on prepared stores select canonical observations before
 quality filtering, predecessor selection and price allocation. Prepared
 archive cost queries use rebuilt canonical ordered states once their algorithm

@@ -1,17 +1,20 @@
 import { measurementCompatibilityRelation } from "../../telemetry/measurement-compatibility.js";
 import { measurementAnalyticsAggregateName, qualifiedName, type MeasurementAnalyticsBaseBucket } from "../schema.js";
+import { certifiedDayWindowsSql, type CompatibilityAggregateSource } from "./measurement-aggregate-freshness.js";
 
 const thermalSampleFilter = `sample.quality IN ('good', 'estimated') AND sample.source <> 'replay'
       AND (NOT $7::BOOLEAN OR sample.source <> 'mock')`;
 
-export function thermalHistorySql(schema: string, { base, modeScoped }: {
+export function thermalHistorySql(schema: string, { base, source }: {
   base: MeasurementAnalyticsBaseBucket;
-  modeScoped: boolean;
+  source: CompatibilityAggregateSource;
 }): string {
   const table = qualifiedName(schema, "measurement_samples");
-  const sources = modeScoped
-    ? rawThermalSources(measurementCompatibilityRelation(table, "observed_at"))
-    : cachedThermalSources({ measurements: table, aggregate: qualifiedName(schema, measurementAnalyticsAggregateName(base)) });
+  const measurements = source === "legacy" ? table : measurementCompatibilityRelation(table, "observed_at");
+  const aggregate = qualifiedName(schema, measurementAnalyticsAggregateName(base, source === "legacy" ? "compatibility" : "canonical"));
+  const sources = source === "canonical-raw" ? rawThermalSources(measurements)
+    : source === "canonical-cached" ? certifiedThermalSources(schema, { measurements, aggregate })
+    : cachedThermalSources({ measurements, aggregate });
   return `WITH requested_metrics AS (
     SELECT unnest($2::TEXT[]) AS metric
   ), ${sources}, aggregated AS (
@@ -38,16 +41,52 @@ export function thermalHistorySql(schema: string, { base, modeScoped }: {
   ORDER BY ranked.observed_at ASC NULLS FIRST, requested.metric ASC`;
 }
 
-function rawThermalSources(measurements: string): string {
-  return `coverage AS (
+const completeCoverage = `coverage AS (
     SELECT metric, TRUE AS complete FROM requested_metrics
-  ), source_rows AS (
+  )`;
+
+function rawThermalSources(measurements: string): string {
+  return `${completeCoverage}, source_rows AS (
     SELECT sample.metric, sample.observed_at, sample.value AS sum_value, 1::BIGINT AS sample_count,
       sample.canonical_unit, sample.source, sample.quality
     FROM ${measurements} sample
     WHERE sample.sensor_id = $1 AND sample.metric = ANY($2::TEXT[])
       AND sample.observed_at >= $3::TIMESTAMPTZ AND sample.observed_at <= $4::TIMESTAMPTZ
       AND ${thermalSampleFilter}
+  )`;
+}
+
+function certifiedThermalSources(schema: string, { measurements, aggregate }: { measurements: string; aggregate: string }): string {
+  const windows = certifiedDayWindowsSql(schema, {
+    scope: "canonical", from: "$3::TIMESTAMPTZ", until: "($4::TIMESTAMPTZ + INTERVAL '1 microsecond')",
+  });
+  return `${windows}, ${completeCoverage}, source_rows AS (
+    SELECT cached.*
+    FROM fresh_days day CROSS JOIN requested_metrics requested
+    CROSS JOIN LATERAL (
+      SELECT sample.metric, sample.bucket_start AS observed_at,
+        sample.sum_value, sample.sample_count, sample.canonical_unit, sample.source, sample.quality
+      FROM ${aggregate} sample
+      WHERE sample.sensor_id = $1 AND sample.metric = requested.metric
+        AND sample.bucket_start >= day.start_at AND sample.bucket_start < day.end_at
+        AND sample.bucket_start >= $3::TIMESTAMPTZ AND sample.bucket_start <= $4::TIMESTAMPTZ
+        AND ${thermalSampleFilter}
+      OFFSET 0
+    ) cached
+    UNION ALL
+    SELECT uncached.*
+    FROM raw_ranges boundary CROSS JOIN requested_metrics requested
+    CROSS JOIN LATERAL (
+      SELECT sample.metric, sample.observed_at, sample.value, 1::BIGINT,
+        sample.canonical_unit, sample.source, sample.quality
+      FROM ${measurements} sample
+      WHERE sample.sensor_id = $1 AND sample.metric = requested.metric
+        AND sample.observed_at >= boundary.raw_from AND sample.observed_at < boundary.raw_to
+        AND sample.observed_at >= $3::TIMESTAMPTZ AND sample.observed_at <= $4::TIMESTAMPTZ
+        AND ${thermalSampleFilter}
+      OFFSET 0
+    ) uncached
+    WHERE boundary.raw_from < boundary.raw_to
   )`;
 }
 

@@ -8,7 +8,7 @@ import { positiveInteger, timestamp } from "../support/query-values.js";
 import { registerTimeseriesStoreMethods, timeseriesStoreState, type TimeseriesStoreInternals } from "../core.js";
 import { aggregateBucketedHistorySql, bucketedHistoryBase, rawBucketedHistorySql } from "../measurement-history-bucketed-sql.js";
 import { archiveMeasurementReadSource, hasModeScopedMeasurementIdentity } from "../measurement-identity.js";
-import { freshnessReady } from "../measurement-aggregate-freshness.js";
+import { freshnessReady, type CompatibilityAggregateSource } from "../measurement-aggregate-freshness.js";
 import { postgresErrorCode } from "./connection.js";
 import { thermalHistorySql } from "../thermal-history-sql.js";
 import { fixedMeasurementBucketsSql } from "../fixed-measurement-buckets-sql.js";
@@ -54,6 +54,27 @@ async function cachedBucketedHistory(store: TimeseriesStoreInternals, { query, v
     if (!canonical || postgresErrorCode(error) !== "42P01") throw error;
     return null;
   }
+}
+
+async function readCompatibilityAggregate<Row>(store: TimeseriesStoreInternals, {
+  query, base, read, minimumCacheRangeMs = 0,
+}: {
+  query: QueryControl & { from: string; to: string };
+  base: MeasurementAnalyticsBaseBucket;
+  read: (source: CompatibilityAggregateSource) => Promise<Row>;
+  minimumCacheRangeMs?: number;
+}): Promise<Row> {
+  if (!await hasModeScopedMeasurementIdentity(store, query)) return read("legacy");
+  if (Date.parse(query.to) - Date.parse(query.from) >= minimumCacheRangeMs && await freshnessReady(store, query, {
+    scope: "canonical", aggregate: measurementAnalyticsAggregateName(base, "canonical"),
+  })) {
+    try {
+      return await read("canonical-cached");
+    } catch (error) {
+      if (postgresErrorCode(error) !== "42P01") throw error;
+    }
+  }
+  return read("canonical-raw");
 }
 
 declare module "../core.js" {
@@ -211,11 +232,12 @@ registerTimeseriesStoreMethods({
       const bucketMinutes = positiveInteger(query.bucketMinutes, 5, 60);
       const limitPerMetric = positiveInteger(query.limitPerMetric, 5_000, 20_000);
       const base = bucketMinutes === 60 ? "1h" : bucketMinutes % 5 === 0 ? "5m" : "1m";
-      const baseInterval = MEASUREMENT_ANALYTICS_BUCKETS[base].interval;
-      const modeScoped = await hasModeScopedMeasurementIdentity(this, query);
-      const result = await this.__query<ThermalMeasurementRow>(thermalHistorySql(this.schema, { base, modeScoped }),
-      [query.sensorId, metrics, query.from, query.to, bucketMinutes, limitPerMetric, query.excludeSynthetic ?? false,
-        ...(modeScoped ? [] : [baseInterval])], query);
+      const values = [query.sensorId, metrics, query.from, query.to, bucketMinutes, limitPerMetric, query.excludeSynthetic ?? false];
+      const result = await readCompatibilityAggregate(this, {
+        query, base, minimumCacheRangeMs: 86_400_000,
+        read: (source) => this.__query<ThermalMeasurementRow>(thermalHistorySql(this.schema, { base, source }),
+          source === "legacy" ? [...values, MEASUREMENT_ANALYTICS_BUCKETS[base].interval] : values, query),
+      });
       if (result.rows.some((row) => !row.coverage_complete)) {
         throw new Error("Telemetry rollups are still materializing the requested thermal history");
       }
@@ -296,10 +318,12 @@ registerTimeseriesStoreMethods({
     },
   async measurementBuckets(this: TimeseriesStoreInternals, query: MeasurementBucketQuery): Promise<MeasurementBucketRecord[]> {
       const limit = positiveInteger(query.limit, 20_000, MAX_HISTORY_LIMIT);
-      const modeScoped = await hasModeScopedMeasurementIdentity(this, query);
-      const interval = modeScoped ? [MEASUREMENT_BUCKETS[query.bucket].interval] : [];
-      const result = await this.__query<MeasurementBucketRow>(fixedMeasurementBucketsSql(this.schema, { bucket: query.bucket, modeScoped }),
-        [query.sensorId, query.metric, query.from, query.to, limit, ...interval], query);
+      const values = [query.sensorId, query.metric, query.from, query.to, limit];
+      const result = await readCompatibilityAggregate(this, {
+        query, base: query.bucket,
+        read: (source) => this.__query<MeasurementBucketRow>(fixedMeasurementBucketsSql(this.schema, { bucket: query.bucket, source }),
+          source === "legacy" ? values : [...values, MEASUREMENT_BUCKETS[query.bucket].interval], query),
+      });
       return result.rows.map(measurementBucketFromRow);
     },
 });
