@@ -11,6 +11,30 @@ export function measurementFreshnessRelations(schema: string, scope: Materialize
   };
 }
 
+/** Internal timestamp SQL expressions form a half-open range. */
+export function certifiedDayWindowsSql(schema: string, { scope, from, until }: {
+  scope: MaterializedMeasurementScope;
+  from: string;
+  until: string;
+}): string {
+  const { days, epoch } = measurementFreshnessRelations(schema, scope);
+  const generation = qualifiedName(schema, "stugu_archive_generation");
+  return `fresh_days AS MATERIALIZED (
+      SELECT day.day_start::TIMESTAMP AT TIME ZONE 'UTC' AS start_at,
+        (day.day_start + 1)::TIMESTAMP AT TIME ZONE 'UTC' AS end_at
+      FROM ${days} day JOIN ${generation} archive ON archive.id = 1 AND archive.generation = day.archive_generation
+      JOIN ${epoch} epoch ON epoch.id = 1 AND epoch.revision = day.delete_epoch
+      WHERE day.day_start >= (${from} AT TIME ZONE 'UTC')::DATE
+        AND day.day_start < (${until} AT TIME ZONE 'UTC')::DATE
+        AND day.day_start::TIMESTAMP AT TIME ZONE 'UTC' >= ${from}
+    ), raw_ranges AS (
+      SELECT lag(end_at, 1, ${from}) OVER (ORDER BY start_at) AS raw_from, start_at AS raw_to
+      FROM fresh_days
+      UNION ALL
+      SELECT COALESCE(max(end_at), ${from}), ${until} FROM fresh_days
+    )`;
+}
+
 export async function freshnessReady(store: TimeseriesStoreInternals, control: QueryControl, {
   scope = "verified", aggregate,
 }: { scope?: MaterializedMeasurementScope; aggregate?: string } = {}): Promise<boolean> {

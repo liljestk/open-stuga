@@ -1,7 +1,7 @@
 import { measurementAnalyticsAggregateName, qualifiedName, type MeasurementAnalyticsBaseBucket } from "../schema.js";
 import { orderedAnalyticsSources, type OrderedAnalyticsSource } from "./measurement-ordered-analytics-sources.js";
 import { measurementCompatibilityRelation } from "../../telemetry/measurement-compatibility.js";
-import { measurementFreshnessRelations, type MaterializedMeasurementScope } from "./measurement-aggregate-freshness.js";
+import { certifiedDayWindowsSql, type MaterializedMeasurementScope } from "./measurement-aggregate-freshness.js";
 
 function cachedAnalyticsSources(schema: string, base: MeasurementAnalyticsBaseBucket): string {
   const measurements = qualifiedName(schema, "measurement_samples");
@@ -124,23 +124,8 @@ function cachedCertifiedAnalyticsSources(schema: string, base: MeasurementAnalyt
   const table = qualifiedName(schema, "measurement_samples");
   const measurements = canonical ? measurementCompatibilityRelation(table, "observed_at") : table;
   const aggregate = qualifiedName(schema, measurementAnalyticsAggregateName(base, scope));
-  const { days, epoch } = measurementFreshnessRelations(schema, scope);
-  const generation = qualifiedName(schema, "stugu_archive_generation");
   const filter = materializedSourceFilter(canonical);
-  return `fresh_days AS MATERIALIZED (
-      SELECT day.day_start::TIMESTAMP AT TIME ZONE 'UTC' AS start_at,
-        (day.day_start + 1)::TIMESTAMP AT TIME ZONE 'UTC' AS end_at
-      FROM ${days} day JOIN ${generation} archive ON archive.id = 1 AND archive.generation = day.archive_generation
-      JOIN ${epoch} epoch ON epoch.id = 1 AND epoch.revision = day.delete_epoch
-      WHERE day.day_start >= ($2::TIMESTAMPTZ AT TIME ZONE 'UTC')::DATE
-        AND day.day_start < ($3::TIMESTAMPTZ AT TIME ZONE 'UTC')::DATE
-        AND day.day_start::TIMESTAMP AT TIME ZONE 'UTC' >= $2::TIMESTAMPTZ
-    ), raw_ranges AS (
-      SELECT lag(end_at, 1, $2::TIMESTAMPTZ) OVER (ORDER BY start_at) AS raw_from, start_at AS raw_to
-      FROM fresh_days
-      UNION ALL
-      SELECT COALESCE(max(end_at), $2::TIMESTAMPTZ), $3::TIMESTAMPTZ FROM fresh_days
-    ), source_rows AS (
+  return `${certifiedDayWindowsSql(schema, { scope, from: "$2::TIMESTAMPTZ", until: "$3::TIMESTAMPTZ" })}, source_rows AS (
       SELECT sample.sensor_id, sample.metric, sample.bucket_start AS observed_bucket,
         sample.source, sample.quality, sample.canonical_unit,
         sample.sample_count, sample.sum_value, sample.minimum, sample.maximum, sample.last_value, sample.last_at

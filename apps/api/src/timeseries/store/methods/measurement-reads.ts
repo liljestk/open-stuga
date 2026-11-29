@@ -8,6 +8,8 @@ import { positiveInteger, timestamp } from "../support/query-values.js";
 import { registerTimeseriesStoreMethods, timeseriesStoreState, type TimeseriesStoreInternals } from "../core.js";
 import { aggregateBucketedHistorySql, bucketedHistoryBase, rawBucketedHistorySql } from "../measurement-history-bucketed-sql.js";
 import { archiveMeasurementReadSource, hasModeScopedMeasurementIdentity } from "../measurement-identity.js";
+import { freshnessReady } from "../measurement-aggregate-freshness.js";
+import { postgresErrorCode } from "./connection.js";
 import { thermalHistorySql } from "../thermal-history-sql.js";
 import { fixedMeasurementBucketsSql } from "../fixed-measurement-buckets-sql.js";
 
@@ -27,6 +29,31 @@ interface ThermalMeasurementRow extends QueryResultRow {
   quality: string | null;
   metadata: Readonly<Record<string, unknown>> | null;
   coverage_complete: boolean;
+}
+
+async function cachedBucketedHistory(store: TimeseriesStoreInternals, { query, values }: {
+  query: MeasurementHistoryBucketedQuery;
+  values: readonly SqlValue[];
+}): Promise<MeasurementRow[] | null> {
+  // Continuous aggregates do not carry the latest sample's metadata.
+  const base = query.includeMetadata === false ? bucketedHistoryBase(query.bucketSeconds) : null;
+  if (!base) return null;
+  const canonical = await hasModeScopedMeasurementIdentity(store, query);
+  const readable = canonical
+    ? Date.parse(query.to) - Date.parse(query.from) >= 86_400_000 && await freshnessReady(store, query, {
+      scope: "canonical", aggregate: measurementAnalyticsAggregateName(base, "canonical"),
+    })
+    : await store.__analyticsAggregateReadable(base, query);
+  if (!readable) return null;
+  try {
+    const sql = aggregateBucketedHistorySql(store.schema, base, { excludeSynthetic: query.excludeSynthetic === true, canonical });
+    return (await store.__query<MeasurementRow>(
+      sql, canonical ? values : [...values, MEASUREMENT_ANALYTICS_BUCKETS[base].interval], query,
+    )).rows;
+  } catch (error) {
+    if (!canonical || postgresErrorCode(error) !== "42P01") throw error;
+    return null;
+  }
 }
 
 declare module "../core.js" {
@@ -121,17 +148,8 @@ registerTimeseriesStoreMethods({
       }
       const excludeSynthetic = query.excludeSynthetic === true;
       const values: SqlValue[] = [query.sensorId, query.metric, query.from, query.to, query.bucketSeconds, limit];
-      // Chart reads skip metadata, so they can merge the continuous aggregates
-      // instead of grouping every raw sample in a 30-day or yearly window.
-      const base = query.includeMetadata === false ? bucketedHistoryBase(query.bucketSeconds) : null;
-      if (base && !await hasModeScopedMeasurementIdentity(this, query) && await this.__analyticsAggregateReadable(base, query)) {
-        const result = await this.__query<MeasurementRow>(
-          aggregateBucketedHistorySql(this.schema, base, { excludeSynthetic }),
-          [...values, MEASUREMENT_ANALYTICS_BUCKETS[base].interval],
-          query,
-        );
-        return result.rows.map(measurementFromRow);
-      }
+      const cached = await cachedBucketedHistory(this, { query, values });
+      if (cached) return cached.map(measurementFromRow);
       const result = await this.__query<MeasurementRow>(rawBucketedHistorySql(this.schema, {
         excludeSynthetic,
         includeMetadata: query.includeMetadata !== false,

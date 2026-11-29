@@ -131,7 +131,9 @@ checkpoint replay scoped by mode. On prepared stores, compatibility history
 and sensor detail reads prefer the verified row on a shared key and retain
 unclassified rows that have no verified counterpart. Selection precedes
 pagination, quality filters and query-time bucketing. Prepared archive history
-charts use raw buckets until compatibility aggregates have been rebuilt.
+charts use certified canonical aggregates for covered UTC days and canonical
+source readings for gaps and partial days. Metadata-bearing history reads
+still return the latest source record's metadata.
 Prepared archive Analytics rollups also use canonical observations for display
 and summaries. Ordered counters and time-weighted means reuse current
 canonical states and read pending days, partial buckets and the open tail

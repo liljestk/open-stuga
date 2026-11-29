@@ -1,6 +1,10 @@
 import { measurementAnalyticsAggregateName, qualifiedName, type MeasurementAnalyticsBaseBucket } from "../schema.js";
+import { measurementCompatibilityRelation } from "../../telemetry/measurement-compatibility.js";
+import { certifiedDayWindowsSql } from "./measurement-aggregate-freshness.js";
 
 const EPOCH = "TIMESTAMPTZ '1970-01-01 00:00:00+00'";
+// PostgreSQL timestamps have microsecond resolution.
+const HISTORY_UNTIL = "($4::TIMESTAMPTZ + INTERVAL '1 microsecond')";
 
 export type BucketedHistoryBase = Exclude<MeasurementAnalyticsBaseBucket, "1d">;
 
@@ -79,26 +83,7 @@ export function rawBucketedHistorySql(schema: string, options: {
     ORDER BY bucket.bucket_start ASC`;
 }
 
-/**
- * Same parameters as {@link rawBucketedHistorySql}, plus `$7` the width of
- * `base`, which must divide `$5`. Returns the same rows without metadata.
- *
- * Complete base buckets come from the materialized analytics aggregate. Raw
- * samples fill the partial edge buckets, history the aggregate has not
- * reached, and its newest bucket, which may have been materialized before its
- * last observation arrived. As in `mergeableAnalyticsSql`, this relies on
- * contiguous refresh windows. Sums and counts merge exactly, so each bucket
- * keeps the raw mean, and the group holding the newest (observed_at, source)
- * pair, unique under the primary key, supplies the provenance.
- */
-export function aggregateBucketedHistorySql(schema: string, base: BucketedHistoryBase, options: {
-  excludeSynthetic: boolean;
-}): string {
-  const measurements = qualifiedName(schema, "measurement_samples");
-  const aggregate = qualifiedName(schema, measurementAnalyticsAggregateName(base));
-  const filter = syntheticFilter(options.excludeSynthetic, "sample.");
-  // Timestamps have microsecond resolution, so this is the inclusive end.
-  const endExclusive = "($4::TIMESTAMPTZ + INTERVAL '1 microsecond')";
+function legacyHistoryWindows(aggregate: string, filter: string): string {
   // Redundant with the exact windows below, but constant, so the planner
   // skips chunks outside the request instead of planning the whole history.
   const requested = (column: string) => `AND sample.${column} >= $3::TIMESTAMPTZ AND sample.${column} <= $4::TIMESTAMPTZ`;
@@ -108,45 +93,67 @@ export function aggregateBucketedHistorySql(schema: string, base: BucketedHistor
           AND sample.bucket_start >= limits.full_from AND sample.bucket_start < limits.full_to
           ${requested("bucket_start")} ${filter}
         ORDER BY sample.bucket_start ${order} LIMIT 1`;
-  return `WITH bounds AS (
+  return `bounds AS (
       SELECT date_bin($7::INTERVAL, $3::TIMESTAMPTZ, ${EPOCH}) AS from_bucket,
-        date_bin($7::INTERVAL, ${endExclusive}, ${EPOCH}) AS to_bucket
+        date_bin($7::INTERVAL, ${HISTORY_UNTIL}, ${EPOCH}) AS to_bucket
     ), limits AS (
       SELECT CASE WHEN from_bucket = $3::TIMESTAMPTZ THEN from_bucket
           ELSE from_bucket + $7::INTERVAL END AS full_from,
         to_bucket AS full_to
       FROM bounds
-    ), coverage AS (
-      SELECT first_bucket.bucket_start AS cached_from, last_bucket.bucket_start AS cached_to
+    ), cached_windows AS (
+      -- Keep the newest aggregate bucket raw until its last sample settles.
+      SELECT first_bucket.bucket_start AS start_at, last_bucket.bucket_start AS end_at
       FROM limits
       LEFT JOIN LATERAL (${probe("ASC")}
       ) first_bucket ON TRUE
       LEFT JOIN LATERAL (${probe("DESC")}
       ) last_bucket ON TRUE
-    ), raw_windows AS (
+    ), raw_ranges AS (
       -- Separate ranges let the raw index seek to each uncached boundary.
-      SELECT $3::TIMESTAMPTZ AS raw_from, COALESCE(cached_from, ${endExclusive}) AS raw_to
-      FROM coverage
+      SELECT $3::TIMESTAMPTZ AS raw_from, COALESCE(start_at, ${HISTORY_UNTIL}) AS raw_to
+      FROM cached_windows
       UNION ALL
-      SELECT cached_to, ${endExclusive} FROM coverage WHERE cached_to IS NOT NULL
-    ), source_rows AS (
+      SELECT end_at, ${HISTORY_UNTIL} FROM cached_windows WHERE end_at IS NOT NULL
+    )`;
+}
+
+/**
+ * Returns the raw history shape without metadata. The base divides the output
+ * width, so sums and counts merge exactly across cache and raw windows.
+ * Legacy windows also take `$7`, the interval width of the base buckets.
+ */
+export function aggregateBucketedHistorySql(schema: string, base: BucketedHistoryBase, options: {
+  excludeSynthetic: boolean;
+  canonical?: boolean;
+}): string {
+  const table = qualifiedName(schema, "measurement_samples");
+  const measurements = options.canonical ? measurementCompatibilityRelation(table, "observed_at") : table;
+  const aggregate = qualifiedName(schema, measurementAnalyticsAggregateName(base, options.canonical ? "canonical" : "compatibility"));
+  const filter = syntheticFilter(options.excludeSynthetic, "sample.");
+  const windows = options.canonical
+    ? certifiedDayWindowsSql(schema, { scope: "canonical", from: "$3::TIMESTAMPTZ", until: HISTORY_UNTIL })
+    : legacyHistoryWindows(aggregate, filter);
+  const requested = (column: string) => `AND sample.${column} >= $3::TIMESTAMPTZ AND sample.${column} <= $4::TIMESTAMPTZ`;
+  const cachedWindows = options.canonical ? "fresh_days" : "cached_windows";
+  return `WITH ${windows}, source_rows AS (
       -- Each read stays parameterized by its window (OFFSET 0), so Timescale
       -- prunes chunks at run time. A plain join let the planner decompress
       -- the series' whole raw history and filter it afterwards.
       SELECT cached.*
-      FROM coverage
+      FROM ${cachedWindows} cached_range
       CROSS JOIN LATERAL (
         SELECT sample.bucket_start AS observed_at, sample.sample_count, sample.sum_value,
           sample.last_at, sample.source, sample.quality, sample.canonical_unit
         FROM ${aggregate} sample
         WHERE sample.sensor_id = $1 AND sample.metric = $2
-          AND sample.bucket_start >= coverage.cached_from AND sample.bucket_start < coverage.cached_to
+          AND sample.bucket_start >= cached_range.start_at AND sample.bucket_start < cached_range.end_at
           ${requested("bucket_start")} ${filter}
         OFFSET 0
       ) cached
       UNION ALL
       SELECT uncached.*
-      FROM raw_windows boundary
+      FROM raw_ranges boundary
       CROSS JOIN LATERAL (
         SELECT sample.observed_at, 1::BIGINT AS sample_count, sample.value AS sum_value,
           sample.observed_at AS last_at, sample.source, sample.quality, sample.canonical_unit
