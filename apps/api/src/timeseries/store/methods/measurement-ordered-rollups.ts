@@ -5,7 +5,7 @@ import { measurementSeriesBoundsSql } from "../measurement-series-bounds-sql.js"
 import type { MeasurementAnalyticsSeriesQuery, MeasurementOrderedRollupWorkResult, QueryControl } from "../../types.js";
 import { timeoutValue } from "../support/query-values.js";
 import { registerTimeseriesStoreMethods, timeseriesStoreState, type TimeseriesStoreInternals } from "../core.js";
-import { hasModeScopedMeasurementIdentity } from "../measurement-identity.js";
+import { archiveMeasurementReadSource, hasModeScopedMeasurementIdentity } from "../measurement-identity.js";
 import { measurementCompatibilityRelation } from "../../../telemetry/measurement-compatibility.js";
 
 export const MEASUREMENT_ORDERED_ROLLUP_VERSION = 2;
@@ -74,6 +74,7 @@ registerTimeseriesStoreMethods({
     ));
     if (ordered.length === 0) return 0;
     for (const { metric } of ordered) this[timeseriesStoreState].orderedMetrics.add(metric);
+    const measurements = await archiveMeasurementReadSource(this, control);
     const result = await this.__query(`WITH requested AS (
         SELECT DISTINCT sensor_id, metric
         FROM jsonb_to_recordset($1::JSONB) AS item(sensor_id TEXT, metric TEXT)
@@ -81,6 +82,7 @@ registerTimeseriesStoreMethods({
         requested: "requested", until: "$3::TIMESTAMPTZ",
         qualities: "ARRAY[CASE WHEN ($4::INTEGER & 1) <> 0 THEN 'good' END, CASE WHEN ($4::INTEGER & 2) <> 0 THEN 'estimated' END, CASE WHEN ($4::INTEGER & 4) <> 0 THEN 'stale' END]::TEXT[]",
         excludeSynthetic: "($5::TEXT = 'real')",
+        measurements,
       })}
       ), history_limits AS (
         -- The active day is included: its variant is sealed and extended in

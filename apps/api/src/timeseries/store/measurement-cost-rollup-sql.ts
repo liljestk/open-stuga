@@ -1,9 +1,20 @@
 import { measurementCompatibilityRelation } from "../../telemetry/measurement-compatibility.js";
 import { qualifiedName } from "../schema.js";
 import { measurementSeriesBoundsSql } from "./measurement-series-bounds-sql.js";
-import { MEASUREMENT_ORDERED_ROLLUP_VERSION } from "./methods/measurement-ordered-rollups.js";
+import { CANONICAL_ORDERED_ROLLUP_VERSION, MEASUREMENT_ORDERED_ROLLUP_VERSION } from "./methods/measurement-ordered-rollups.js";
 
 type CostMetric = "energy" | "power";
+type CostSource = "legacy-cache" | "canonical-cache" | "canonical-raw";
+
+function costMeasurementSource(schema: string, modeScoped: boolean) {
+  const table = qualifiedName(schema, "measurement_samples");
+  return {
+    measurements: modeScoped ? measurementCompatibilityRelation(table, "observed_at") : table,
+    algorithmVersion: modeScoped ? CANONICAL_ORDERED_ROLLUP_VERSION : MEASUREMENT_ORDERED_ROLLUP_VERSION,
+  };
+}
+
+type CostMeasurementSource = ReturnType<typeof costMeasurementSource>;
 
 function priceSliceCtes(schema: string): string {
   const prices = qualifiedName(schema, "electricity_price_samples");
@@ -69,7 +80,7 @@ function priceSliceCtes(schema: string): string {
  * seal and raw samples after it; a day without a clean seal stays raw rather
  * than waiting for one.
  */
-function costPlanningCtes(schema: string): string {
+function costPlanningCtes(schema: string, { measurements, algorithmVersion }: CostMeasurementSource): string {
   const dirty = qualifiedName(schema, "measurement_ordered_rollup_dirty");
   const generations = qualifiedName(schema, "measurement_ordered_rollup_generations");
   return `requested_series AS (
@@ -85,6 +96,7 @@ function costPlanningCtes(schema: string): string {
         AND dirty.day_start = active_day.day_start AND dirty.bucket_seconds = 900
         AND dirty.quality_mask = 3
         AND dirty.source_scope = CASE WHEN $5::BOOLEAN THEN 'real' ELSE 'all' END
+        AND dirty.built_algorithm_version = ${algorithmVersion}
       JOIN ${generations} generation
         ON generation.sensor_id = dirty.sensor_id AND generation.metric = dirty.metric
         AND generation.day_start = dirty.day_start
@@ -93,6 +105,7 @@ function costPlanningCtes(schema: string): string {
     ), measurement_bounds AS (${measurementSeriesBoundsSql(schema, {
       requested: "requested_series", until: "$3::TIMESTAMPTZ",
       qualities: "ARRAY['good', 'estimated']::TEXT[]", excludeSynthetic: "$5::BOOLEAN",
+      measurements,
     })}
     ), ${priceSliceCtes(schema)}, price_boundaries AS (
       SELECT starts_at AS boundary_at FROM price_intervals
@@ -244,10 +257,11 @@ function costPlanningCtes(schema: string): string {
 }
 
 /** Returns only the UTC day/resolution variants this exact price timeline needs. */
-export function measurementCostRollupRequirementsSql(schema: string): string {
+export function measurementCostRollupRequirementsSql(schema: string, modeScoped = false): string {
+  const source = costMeasurementSource(schema, modeScoped);
   const dirty = qualifiedName(schema, "measurement_ordered_rollup_dirty");
   const generations = qualifiedName(schema, "measurement_ordered_rollup_generations");
-  return `WITH ${costPlanningCtes(schema)}, required_variants AS (
+  return `WITH ${costPlanningCtes(schema, source)}, required_variants AS (
       SELECT date_bin(INTERVAL '1 day', unit_start,
         TIMESTAMPTZ '1970-01-01 00:00:00+00') AS day_start,
         bucket_seconds
@@ -264,17 +278,18 @@ export function measurementCostRollupRequirementsSql(schema: string): string {
       AND dirty.day_start = required.day_start AND dirty.bucket_seconds = required.bucket_seconds
       AND dirty.quality_mask = 3
       AND dirty.source_scope = CASE WHEN $5::BOOLEAN THEN 'real' ELSE 'all' END
+      AND dirty.built_algorithm_version = ${source.algorithmVersion}
     LEFT JOIN ${generations} generation
       ON generation.sensor_id = dirty.sensor_id AND generation.metric = dirty.metric
       AND generation.day_start = required.day_start
     ORDER BY bucket_seconds DESC, day_start`;
 }
 
-function cachedCostStates(schema: string): string {
+function cachedCostStates(schema: string, source: CostMeasurementSource): string {
   const dirty = qualifiedName(schema, "measurement_ordered_rollup_dirty");
   const generations = qualifiedName(schema, "measurement_ordered_rollup_generations");
   const rollups = qualifiedName(schema, "measurement_ordered_rollups");
-  return `${costPlanningCtes(schema)}, required_variants AS (
+  return `${costPlanningCtes(schema, source)}, required_variants AS (
       SELECT date_bin(INTERVAL '1 day', unit_start,
           TIMESTAMPTZ '1970-01-01 00:00:00+00') AS day_start,
         bucket_seconds
@@ -301,6 +316,7 @@ function cachedCostStates(schema: string): string {
         AND dirty.day_start = required.day_start AND dirty.bucket_seconds = required.bucket_seconds
         AND dirty.quality_mask = 3
         AND dirty.source_scope = CASE WHEN $5::BOOLEAN THEN 'real' ELSE 'all' END
+        AND dirty.built_algorithm_version = ${source.algorithmVersion}
       LEFT JOIN ${generations} generation
         ON generation.sensor_id = dirty.sensor_id AND generation.metric = dirty.metric
         AND generation.day_start = dirty.day_start
@@ -318,6 +334,7 @@ function cachedCostStates(schema: string): string {
         AND dirty.day_start = required.day_start AND dirty.bucket_seconds = required.bucket_seconds
         AND dirty.quality_mask = 3
         AND dirty.source_scope = CASE WHEN $5::BOOLEAN THEN 'real' ELSE 'all' END
+        AND dirty.built_algorithm_version = ${source.algorithmVersion}
       JOIN ${generations} generation
         ON generation.sensor_id = dirty.sensor_id AND generation.metric = dirty.metric
         AND generation.day_start = required.day_start
@@ -333,7 +350,7 @@ function cachedCostStates(schema: string): string {
           AND rollup.bucket_start < LEAST(required.day_start + INTERVAL '1 day', $3::TIMESTAMPTZ)
           AND rollup.quality_mask = 3
           AND rollup.source_scope = CASE WHEN $5::BOOLEAN THEN 'real' ELSE 'all' END
-          AND rollup.algorithm_version = ${MEASUREMENT_ORDERED_ROLLUP_VERSION}
+          AND rollup.algorithm_version = ${source.algorithmVersion}
           AND rollup.generation = GREATEST(dirty.current_seq, generation.current_seq)
         OFFSET 0
       ) rollup
@@ -343,9 +360,10 @@ function cachedCostStates(schema: string): string {
 }
 
 /** Prices the selected observations with the same allocation for raw rows and cached states. */
-export function measurementCostRollupSql(schema: string, metric: CostMetric, modeScoped = false): string {
-  const table = qualifiedName(schema, "measurement_samples");
-  const measurements = modeScoped ? measurementCompatibilityRelation(table, "observed_at") : table;
+export function measurementCostRollupSql(schema: string, metric: CostMetric, source: CostSource = "legacy-cache"): string {
+  const plan = costMeasurementSource(schema, source !== "legacy-cache");
+  const { measurements } = plan;
+  const useCache = source !== "canonical-raw";
   const internalConsumption = metric === "energy"
     ? "state.internal_counter_consumption"
     : "state.weighted_value_seconds / 3600000.0";
@@ -379,10 +397,10 @@ export function measurementCostRollupSql(schema: string, metric: CostMetric, mod
         last_value / 3600000000.0
       FROM states ORDER BY last_at DESC LIMIT 1)`;
 
-  const planning = modeScoped ? `${priceSliceCtes(schema)}, pending AS (SELECT 0 AS pending_variants)` : cachedCostStates(schema);
-  const ranges = modeScoped
-    ? "SELECT $2::TIMESTAMPTZ AS range_start, $3::TIMESTAMPTZ + INTERVAL '1 microsecond' AS range_end"
-    : "SELECT range_start, range_end FROM raw_ranges UNION ALL SELECT range_start, range_end FROM active_gap_ranges";
+  const planning = useCache ? cachedCostStates(schema, plan) : `${priceSliceCtes(schema)}, pending AS (SELECT 0 AS pending_variants)`;
+  const ranges = useCache
+    ? "SELECT range_start, range_end FROM raw_ranges UNION ALL SELECT range_start, range_end FROM active_gap_ranges"
+    : "SELECT $2::TIMESTAMPTZ AS range_start, $3::TIMESTAMPTZ + INTERVAL '1 microsecond' AS range_end";
   return `WITH ${planning}, raw_candidates AS (
       SELECT sample.*
       FROM (
@@ -419,7 +437,7 @@ export function measurementCostRollupSql(schema: string, metric: CostMetric, mod
         NULL::DOUBLE PRECISION AS price_cents_per_kwh
       FROM raw_deduplicated
     ), states AS (
-      ${modeScoped ? "" : "SELECT * FROM closed_states UNION ALL "}SELECT * FROM raw_states
+      ${useCache ? "SELECT * FROM closed_states UNION ALL " : ""}SELECT * FROM raw_states
     ), sequenced AS (
       SELECT states.*,
         lag(last_at) OVER (ORDER BY first_at, bucket_start) AS previous_last_at,

@@ -40,15 +40,20 @@ async function enqueueActiveDayStates(
 
 async function prepareCostStates(
   store: TimeseriesStoreInternals,
-  { query, metric, parameters }: { query: EnergyCostAggregateQuery; metric: "energy" | "power"; parameters: (string | boolean)[] },
-): Promise<void> {
+  { query, metric, parameters, modeScoped }: {
+    query: EnergyCostAggregateQuery;
+    metric: "energy" | "power";
+    parameters: (string | boolean)[];
+    modeScoped: boolean;
+  },
+): Promise<boolean> {
   const series = [{
     sensorId: query.sensorId,
     metric,
     aggregation: metric === "energy" ? "delta" as const : "time_weighted_mean" as const,
   }];
   const requirements = await store.__query<CostRollupRequirementRow>(
-    measurementCostRollupRequirementsSql(store.schema),
+    measurementCostRollupRequirementsSql(store.schema, modeScoped),
     parameters,
     query,
   );
@@ -77,8 +82,7 @@ async function prepareCostStates(
     );
   }
   await enqueueActiveDayStates(store, series, query);
-  // Do not run the full pricing join just to discover known unfinished work.
-  if (requirements.rows.some((row) => row.ready === false)) throw new RollupsMaterializingError();
+  return requirements.rows.every((row) => row.ready);
 }
 
 async function orderedCostAggregate(
@@ -88,12 +92,22 @@ async function orderedCostAggregate(
 ): Promise<EnergyCostAggregateRecord> {
   const parameters = [query.sensorId, query.from, query.to, query.propertyId, Boolean(query.excludeSynthetic), metric];
   const modeScoped = await hasModeScopedMeasurementIdentity(store, query);
-  if (!modeScoped) await prepareCostStates(store, { query, metric, parameters });
-  const result = await store.__query<EnergyCostAggregateRow>(
-    measurementCostRollupSql(store.schema, metric, modeScoped),
+  const ready = await prepareCostStates(store, { query, metric, parameters, modeScoped });
+  if (!ready && !modeScoped) throw new RollupsMaterializingError();
+  const source = modeScoped ? (ready ? "canonical-cache" : "canonical-raw") : "legacy-cache";
+  let result = await store.__query<EnergyCostAggregateRow>(
+    measurementCostRollupSql(store.schema, metric, source),
     parameters,
     query,
   );
+  // A concurrent write can invalidate the variant after the planning query.
+  if (source === "canonical-cache" && result.rows[0]?.coverage_complete !== true) {
+    result = await store.__query<EnergyCostAggregateRow>(
+      measurementCostRollupSql(store.schema, metric, "canonical-raw"),
+      parameters,
+      query,
+    );
+  }
   const row = result.rows[0];
   if (!row || row.coverage_complete !== true) {
     throw new RollupsMaterializingError();
