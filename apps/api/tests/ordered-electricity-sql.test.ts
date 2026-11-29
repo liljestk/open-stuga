@@ -3,6 +3,45 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { buildBaseSchemaSql } from "../src/timeseries/schema.js";
 import { orderedAnalyticsSql } from "../src/timeseries/store/measurement-analytics-rollup-sql.js";
 import { measurementCostRollupSql } from "../src/timeseries/store/measurement-cost-rollup-sql.js";
+import { FakePool, queryResult, storeFor } from "./timeseries-store-test-support.js";
+
+it("prices prepared archives from canonical predecessors, samples and quality before splitting tariffs", async () => {
+  const db = new PGlite();
+  try {
+    for (const sql of buildBaseSchemaSql("telemetry")) await db.exec(sql);
+    await db.exec(`ALTER TABLE telemetry.measurement_samples DROP CONSTRAINT measurement_samples_pkey,
+      ADD UNIQUE NULLS NOT DISTINCT (sensor_id, metric, observed_at, source, data_mode);
+      INSERT INTO telemetry.measurement_samples
+        (sensor_id, metric, observed_at, source, quality, canonical_unit, value, data_mode) VALUES
+        ('meter','energy','2026-08-01T00:00Z','api','good','kWh',10,'live'),
+        ('meter','energy','2026-08-01T00:00Z','api','good','kWh',50,NULL),
+        ('meter','energy','2026-08-01T00:08Z','api','stale','kWh',11,'live'),
+        ('meter','energy','2026-08-01T00:08Z','api','good','kWh',60,NULL),
+        ('meter','energy','2026-08-01T00:10Z','api','good','kWh',12,'live'),
+        ('meter','energy','2026-08-01T00:20Z','api','good','kWh',15,'live'),
+        ('meter','power','2026-08-01T00:00Z','api','good','W',1200,'live'),
+        ('meter','power','2026-08-01T00:00Z','api','good','W',9000,NULL),
+        ('meter','power','2026-08-01T00:10Z','api','good','W',600,'live'),
+        ('meter','power','2026-08-01T00:10Z','api','good','W',9000,NULL);
+      INSERT INTO telemetry.electricity_price_samples
+        (property_id, starts_at, ends_at, source, raw_price_cents_per_kwh, fetched_at) VALUES
+        ('property','2026-08-01T00:00Z','2026-08-01T00:15Z','api',10,'2026-08-01T00:00Z'),
+        ('property','2026-08-01T00:15Z','2026-08-01T00:30Z','api',20,'2026-08-01T00:15Z');`);
+    const pool = new FakePool(async ({ text, values }) => queryResult((await db.query<Record<string, unknown>>(text, values)).rows));
+    const store = storeFor(pool);
+    const query = { sensorId: "meter", propertyId: "property", from: "2026-08-01T00:05:00Z", to: "2026-08-01T00:20:00Z", excludeSynthetic: true };
+    const energy = await store.energyCostAggregate(query);
+    const power = await store.powerCostAggregate(query);
+    expect(energy.deltaCount).toBe(2);
+    expect(energy.consumptionKwh).toBeCloseTo(4, 9);
+    expect(energy.spotCostEur).toBeCloseTo(0.55, 9);
+    expect(power.consumptionKwh).toBeCloseTo(0.2, 9);
+    expect(power.spotCostEur).toBeCloseTo(0.025, 9);
+    expect(pool.queries.some(({ text }) => text.includes('"measurement_ordered_rollup_dirty"'))).toBe(false);
+  } finally {
+    await db.close();
+  }
+}, 30_000);
 
 describe("bounded electricity SQL windows", () => {
   const db = new PGlite();

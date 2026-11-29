@@ -6,6 +6,7 @@ import { EnergyCostAggregateRow } from "../support/row-types.js";
 import { timestamp } from "../support/query-values.js";
 import { registerTimeseriesStoreMethods, timeseriesStoreState, type TimeseriesStoreInternals } from "../core.js";
 import { measurementCostRollupRequirementsSql, measurementCostRollupSql } from "../measurement-cost-rollup-sql.js";
+import { hasModeScopedMeasurementIdentity } from "../measurement-identity.js";
 
 const DAY_MS = 86_400_000;
 
@@ -37,22 +38,18 @@ async function enqueueActiveDayStates(
   );
 }
 
-async function orderedCostAggregate(
+async function prepareCostStates(
   store: TimeseriesStoreInternals,
-  query: EnergyCostAggregateQuery,
-  metric: "energy" | "power",
-): Promise<EnergyCostAggregateRecord> {
+  { query, metric, parameters }: { query: EnergyCostAggregateQuery; metric: "energy" | "power"; parameters: (string | boolean)[] },
+): Promise<void> {
   const series = [{
     sensorId: query.sensorId,
     metric,
     aggregation: metric === "energy" ? "delta" as const : "time_weighted_mean" as const,
   }];
-  const parameters = [
-    query.sensorId, query.from, query.to, query.propertyId, Boolean(query.excludeSynthetic),
-  ];
   const requirements = await store.__query<CostRollupRequirementRow>(
     measurementCostRollupRequirementsSql(store.schema),
-    [...parameters, metric],
+    parameters,
     query,
   );
   const byBucket = new Map<60 | 900 | 3600, string[]>();
@@ -82,9 +79,19 @@ async function orderedCostAggregate(
   await enqueueActiveDayStates(store, series, query);
   // Do not run the full pricing join just to discover known unfinished work.
   if (requirements.rows.some((row) => row.ready === false)) throw new RollupsMaterializingError();
+}
+
+async function orderedCostAggregate(
+  store: TimeseriesStoreInternals,
+  query: EnergyCostAggregateQuery,
+  metric: "energy" | "power",
+): Promise<EnergyCostAggregateRecord> {
+  const parameters = [query.sensorId, query.from, query.to, query.propertyId, Boolean(query.excludeSynthetic), metric];
+  const modeScoped = await hasModeScopedMeasurementIdentity(store, query);
+  if (!modeScoped) await prepareCostStates(store, { query, metric, parameters });
   const result = await store.__query<EnergyCostAggregateRow>(
-    measurementCostRollupSql(store.schema, metric),
-    [...parameters, metric],
+    measurementCostRollupSql(store.schema, metric, modeScoped),
+    parameters,
     query,
   );
   const row = result.rows[0];

@@ -136,8 +136,11 @@ Prepared archive Analytics rollups also use canonical observations for display
 and summaries, including ordered counters and time-weighted means. They skip
 legacy cached states until the aggregate migration is complete. Thermal and
 moisture history likewise select canonical observations before weighting, and
-fixed-interval reads use the same selection across complete buckets. Other
-aggregate consumers and production cutover validation remain open.
+fixed-interval reads use the same selection across complete buckets. Energy
+and power costs on prepared stores select canonical observations before
+quality filtering, predecessor selection and price allocation. Prepared
+archive cost queries bypass the legacy cached ordered states. Cached
+aggregate migration and production cutover validation remain open.
 
 Still to implement:
 

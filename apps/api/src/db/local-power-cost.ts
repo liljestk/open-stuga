@@ -3,6 +3,7 @@ import type { ClimateDatabase } from "../db.js";
 import type { EnergyCostAggregateRecord, PowerCostAggregateQuery } from "../timeseries/types.js";
 import { SQLITE_EFFECTIVE_PRICE_END } from "./support/electricity-price-overlap.js";
 import { HourlyUsageAccumulator } from "../electricity/hourly-usage.js";
+import { sqliteMeasurementReadSource } from "./measurement-read-source.js";
 
 interface Sample { timestamp: string; value: number }
 interface Price { start_at: string; end_at: string; cents: number }
@@ -53,11 +54,12 @@ export function localPowerCostAggregate(database: Pick<ClimateDatabase, "db">, q
     }
   };
   const synthetic = query.excludeSynthetic ? 1 : 0;
-  let pending = database.db.prepare(`SELECT timestamp,value FROM measurement_samples
+  const measurements = sqliteMeasurementReadSource(database.db);
+  let pending = database.db.prepare(`SELECT timestamp,value FROM ${measurements}
     WHERE sensor_id=? AND metric='power' AND quality<>'stale' AND timestamp<=?
       AND (?=0 OR source NOT IN ('mock','replay')) ORDER BY timestamp DESC,id DESC LIMIT 1`)
     .get(query.sensorId, query.from, synthetic) as unknown as Sample | undefined;
-  const samples = database.db.prepare(`SELECT timestamp,value FROM measurement_samples
+  const samples = database.db.prepare(`SELECT timestamp,value FROM ${measurements}
     WHERE sensor_id=? AND metric='power' AND quality<>'stale' AND timestamp>? AND timestamp<=?
       AND (?=0 OR source NOT IN ('mock','replay')) ORDER BY timestamp ASC,id ASC`)
     .iterate(query.sensorId, query.from, query.to, synthetic);

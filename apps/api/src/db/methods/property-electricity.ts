@@ -9,6 +9,7 @@ import type { EnergyCostAggregateQuery, EnergyCostAggregateRecord, PowerCostAggr
 import { SQLITE_EFFECTIVE_PRICE_END, sqlitePriceOverlapSql } from "../support/electricity-price-overlap.js";
 import { localPowerCostAggregate } from "../local-power-cost.js";
 import { HourlyUsageAccumulator } from "../../electricity/hourly-usage.js";
+import { sqliteMeasurementReadSource } from "../measurement-read-source.js";
 
 function sqliteHourlyUsage(usageJson: string | null | undefined, pricedJson: string | null | undefined) {
   const hours = new HourlyUsageAccumulator();
@@ -201,13 +202,15 @@ registerDatabaseMethods({
      * counter resets contribute the new post-reset counter value.
      */
   energyCostAggregate(query: EnergyCostAggregateQuery): EnergyCostAggregateRecord {
+      const relation = sqliteMeasurementReadSource(this.db);
+      const measurements = relation === "measurement_samples" ? `${relation} INDEXED BY idx_measurement_samples_sensor_metric_time` : relation;
       const row = this.db.prepare(`WITH boundary_sample AS (
-          SELECT id, timestamp, value FROM measurement_samples INDEXED BY idx_measurement_samples_sensor_metric_time
+          SELECT id, timestamp, value FROM ${measurements}
           WHERE sensor_id = ? AND metric = 'energy' AND quality <> 'stale' AND timestamp < ?
             AND (? = 0 OR source NOT IN ('mock', 'replay'))
           ORDER BY timestamp DESC, id DESC LIMIT 1
         ), window_samples AS (
-          SELECT id, timestamp, value FROM measurement_samples INDEXED BY idx_measurement_samples_sensor_metric_time
+          SELECT id, timestamp, value FROM ${measurements}
           WHERE sensor_id = ? AND metric = 'energy' AND quality <> 'stale'
             AND timestamp >= ? AND timestamp <= ?
             AND (? = 0 OR source NOT IN ('mock', 'replay'))

@@ -16,6 +16,42 @@ function samples(database: ClimateDatabase): { sample: MeasurementSample; oldId:
 }
 
 describe("staged SQLite measurement mode identity", () => {
+  it("prices prepared local energy and power using the verified predecessor and observations", () => {
+    const database = new ClimateDatabase(":memory:");
+    try {
+      database.activateRealDataMode();
+      prepareMeasurementModeIdentity(database.db);
+      const sensorId = database.listSensors()[0]!.id;
+      const propertyId = database.listProperties()[0]!.id;
+      const origin = "2026-08-01T00:00:00.000Z";
+      const from = "2026-08-01T00:05:00.000Z";
+      const change = "2026-08-01T00:15:00.000Z";
+      const to = "2026-08-01T00:20:00.000Z";
+      const middle = "2026-08-01T00:10:00.000Z";
+      const common = { sensorId, source: "api", quality: "good" } as const;
+      const energy = { ...common, metric: "energy", canonicalUnit: "kWh" };
+      const power = { ...common, metric: "power", canonicalUnit: "W" };
+      database.insertMeasurementSamples([
+        { ...energy, timestamp: origin, value: 10 }, { ...energy, timestamp: middle, value: 12 },
+        { ...energy, timestamp: to, value: 15 }, { ...power, timestamp: origin, value: 1200 },
+        { ...power, timestamp: middle, value: 600 },
+      ]);
+      const legacy = database.db.prepare(`INSERT INTO measurement_samples
+        (sensor_id, metric, timestamp, source, value, canonical_unit, quality) VALUES (?,?,?,'api',9000,?,'good')`);
+      legacy.run(sensorId, "energy", origin, "kWh");
+      legacy.run(sensorId, "power", middle, "W");
+      database.storePropertyElectricityPrices(propertyId, [
+        { startAt: origin, endAt: change, rawPriceCentsPerKwh: 10 },
+        { startAt: change, endAt: to, rawPriceCentsPerKwh: 20 },
+      ], origin);
+      const query = { sensorId, propertyId, from, to, excludeSynthetic: true };
+      expect(database.energyCostAggregate(query).spotCostEur).toBeCloseTo(0.55, 6);
+      expect(database.powerCostAggregate(query).spotCostEur).toBeCloseTo(0.025, 6);
+    } finally {
+      database.close();
+    }
+  });
+
   it("keeps old IDs, references, indexes and the sequence while accepting the colliding live measurement", () => {
     const database = new ClimateDatabase(":memory:");
     try {
