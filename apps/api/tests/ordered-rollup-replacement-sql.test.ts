@@ -3,6 +3,51 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { buildBaseSchemaSql } from "../src/timeseries/schema.js";
 import { FakePool, queryResult, storeFor } from "./timeseries-store-test-support.js";
 
+it("rebuilds a clean legacy variant under a new version after preparing measurement identities", async () => {
+  const db = new PGlite();
+  try {
+    for (const sql of buildBaseSchemaSql("telemetry")) await db.exec(sql);
+    const store = storeFor(new FakePool(async ({ text, values }) => {
+      const result = await db.query<Record<string, unknown>>(text, values);
+      return queryResult(result.rows, result.affectedRows);
+    }));
+    const day = "2026-09-02T00:00:00.000Z";
+    const minute = "2026-09-02T00:01:00.000Z";
+    const sample = { sensorId: "meter", metric: "power", canonicalUnit: "W", source: "api", quality: "good" };
+    await store.upsertMeasurementSamples([
+      { ...sample, timestamp: day, value: 70 },
+      { ...sample, timestamp: minute, value: 60 },
+      { ...sample, timestamp: "2026-09-02T00:02:00.000Z", value: 20 },
+    ]);
+    await store.enqueueMeasurementOrderedRollups([{ sensorId: "meter", metric: "power", aggregation: "time_weighted_mean" }],
+      day, "2026-09-03T00:00:00.000Z", 3, "real", 900);
+    expect(await store.rebuildNextMeasurementOrderedRollup()).toMatchObject({ processed: true, stale: false });
+    const built = async () => (await db.query("SELECT built_algorithm_version, current_seq = clean_seq AS clean FROM telemetry.measurement_ordered_rollup_dirty")).rows[0];
+    expect(await built()).toEqual({ built_algorithm_version: 2, clean: true });
+    await db.exec(`ALTER TABLE telemetry.measurement_samples DROP CONSTRAINT measurement_samples_pkey,
+      ADD UNIQUE NULLS NOT DISTINCT (sensor_id, metric, observed_at, source, data_mode);
+      INSERT INTO telemetry.measurement_samples
+        (sensor_id, metric, observed_at, source, quality, canonical_unit, value, data_mode) VALUES
+        ('meter','power','2026-09-02T00:00Z','api','good','W',12,'live'),
+        ('meter','power','2026-09-02T00:01Z','api','stale','W',90,'live');`);
+    store.invalidateInitialization();
+    expect(await store.rebuildNextMeasurementOrderedRollup()).toMatchObject({ processed: true, stale: false });
+    expect(await built()).toEqual({ built_algorithm_version: 3, clean: true });
+    const states = async () => (await db.query(`SELECT algorithm_version, sample_count::INTEGER AS samples,
+      sum_value FROM telemetry.measurement_ordered_rollups ORDER BY algorithm_version`)).rows;
+    expect(await states()).toEqual([
+      { algorithm_version: 2, samples: 3, sum_value: 150 }, { algorithm_version: 3, samples: 2, sum_value: 32 },
+    ]);
+    expect(await store.rebuildNextMeasurementOrderedRollup()).toEqual({ processed: false });
+    await store.upsertMeasurementSamples([{ ...sample, timestamp: day, value: 15, dataMode: "live" }]);
+    expect(await built()).toEqual({ built_algorithm_version: 3, clean: false });
+    expect(await store.rebuildNextMeasurementOrderedRollup()).toMatchObject({ processed: true, stale: false });
+    expect((await states())[1]).toEqual({ algorithm_version: 3, samples: 2, sum_value: 35 });
+  } finally {
+    await db.close();
+  }
+}, 30_000);
+
 describe("closed-day rollup replacement", () => {
   const db = new PGlite();
   const pool = new FakePool(async ({ text, values }) => {

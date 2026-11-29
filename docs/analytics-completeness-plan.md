@@ -139,8 +139,11 @@ moisture history likewise select canonical observations before weighting, and
 fixed-interval reads use the same selection across complete buckets. Energy
 and power costs on prepared stores select canonical observations before
 quality filtering, predecessor selection and price allocation. Prepared
-archive cost queries bypass the legacy cached ordered states. Cached
-aggregate migration and production cutover validation remain open.
+archive cost queries bypass the legacy cached ordered states. The ordered
+rollup worker rebuilds requested variants from canonical rows on prepared
+stores, recording the algorithm version alongside the completed generation.
+Cost and Analytics readers still need to use the rebuilt states. Compatibility
+aggregate migration and production cutover validation also remain open.
 
 Still to implement:
 

@@ -246,6 +246,8 @@ export function buildBaseSchemaSql(schemaName: string): string[] {
     `CREATE INDEX IF NOT EXISTS ${quoteIdentifier("measurement_ordered_rollup_dirty_pending_idx")}
       ON ${relation("measurement_ordered_rollup_dirty")} (updated_at, day_start)
       WHERE current_seq <> clean_seq`,
+    `ALTER TABLE ${relation("measurement_ordered_rollup_dirty")}
+      ADD COLUMN IF NOT EXISTS built_algorithm_version INTEGER NOT NULL DEFAULT 2`,
     `INSERT INTO ${relation("measurement_ordered_rollup_generations")} AS generation
         (sensor_id, metric, day_start, current_seq, synced_seq, updated_at)
       SELECT sensor_id, metric, day_start, max(current_seq), max(current_seq), max(updated_at)

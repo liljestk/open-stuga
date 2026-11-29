@@ -5,8 +5,11 @@ import { measurementSeriesBoundsSql } from "../measurement-series-bounds-sql.js"
 import type { MeasurementAnalyticsSeriesQuery, MeasurementOrderedRollupWorkResult, QueryControl } from "../../types.js";
 import { timeoutValue } from "../support/query-values.js";
 import { registerTimeseriesStoreMethods, timeseriesStoreState, type TimeseriesStoreInternals } from "../core.js";
+import { hasModeScopedMeasurementIdentity } from "../measurement-identity.js";
+import { measurementCompatibilityRelation } from "../../../telemetry/measurement-compatibility.js";
 
 export const MEASUREMENT_ORDERED_ROLLUP_VERSION = 2;
+export const CANONICAL_ORDERED_ROLLUP_VERSION = 3;
 
 const WORK_STATEMENT_TIMEOUT_MS = 120_000;
 
@@ -148,6 +151,10 @@ registerTimeseriesStoreMethods({
   ): Promise<MeasurementOrderedRollupWorkResult> {
     const metrics = [...this[timeseriesStoreState].orderedMetrics];
     if (metrics.length === 0) return { processed: false };
+    const modeScoped = await hasModeScopedMeasurementIdentity(this, control);
+    const algorithmVersion = modeScoped ? CANONICAL_ORDERED_ROLLUP_VERSION : MEASUREMENT_ORDERED_ROLLUP_VERSION;
+    const table = qualifiedName(this.schema, "measurement_samples");
+    const measurements = modeScoped ? measurementCompatibilityRelation(table, "observed_at") : table;
     const requestedTimeoutMs = timeoutValue(control.timeoutMs, WORK_STATEMENT_TIMEOUT_MS);
     const workTimeoutMs = requestedTimeoutMs === 0
       ? 0
@@ -202,10 +209,12 @@ registerTimeseriesStoreMethods({
           AND (dirty.lease_until IS NULL OR dirty.lease_until < clock_timestamp())
           AND ((dirty.day_start < clock.active_day
               AND (GREATEST(dirty.current_seq, generation.current_seq) <> dirty.clean_seq
+                OR dirty.built_algorithm_version <> $3::INTEGER
                 OR dirty.sealed_until IS NOT NULL))
             OR (dirty.day_start = clock.active_day
               AND edge.settled_edge > dirty.day_start
               AND (GREATEST(dirty.current_seq, generation.current_seq) <> dirty.clean_seq
+                OR dirty.built_algorithm_version <> $3::INTEGER
                 OR dirty.sealed_until IS NULL
                 OR dirty.sealed_until <= edge.settled_edge
                   - make_interval(secs => GREATEST(dirty.bucket_seconds, ${ACTIVE_DAY_MINIMUM_EXTENSION_SECONDS})))))
@@ -236,7 +245,7 @@ registerTimeseriesStoreMethods({
         AND dirty.quality_mask = candidate.quality_mask
         AND dirty.source_scope = candidate.source_scope
       RETURNING dirty.sensor_id, dirty.metric, dirty.day_start, dirty.bucket_seconds,
-        dirty.quality_mask, dirty.source_scope, dirty.current_seq, candidate.seal`, [metrics, leaseToken], control);
+        dirty.quality_mask, dirty.source_scope, dirty.current_seq, candidate.seal`, [metrics, leaseToken, algorithmVersion], control);
     const row = claim.rows[0];
     if (!row) return { processed: false };
     const sealedUntil = row.seal === null || row.seal === undefined ? null : new Date(row.seal).toISOString();
@@ -259,7 +268,7 @@ registerTimeseriesStoreMethods({
       await client.query("TRUNCATE stugu_ordered_rollup_stage");
       const staged = await client.query(`WITH filtered AS (
           SELECT sample.*
-          FROM ${qualifiedName(this.schema, "measurement_samples")} AS sample
+          FROM ${measurements} AS sample
           WHERE sample.sensor_id = $1 AND sample.metric = $2
             AND sample.observed_at >= $3::TIMESTAMPTZ
             AND sample.observed_at < $3::TIMESTAMPTZ + INTERVAL '24 hours'
@@ -319,7 +328,7 @@ registerTimeseriesStoreMethods({
           min(canonical_unit), max(canonical_unit)
         FROM ordered
         GROUP BY sensor_id, metric, bucket_seconds, bucket_start`, [
-        sensorId, metric, dayStart, MEASUREMENT_ORDERED_ROLLUP_VERSION, generation,
+        sensorId, metric, dayStart, algorithmVersion, generation,
         qualityMask, sourceScope, bucketSeconds, sealedUntil,
       ]);
       generatedRows = staged.rowCount ?? 0;
@@ -355,17 +364,18 @@ registerTimeseriesStoreMethods({
           AND bucket_start >= $4::TIMESTAMPTZ
           AND bucket_start < $4::TIMESTAMPTZ + INTERVAL '24 hours'
           AND quality_mask = $6::SMALLINT AND source_scope = $7`, [
-        MEASUREMENT_ORDERED_ROLLUP_VERSION, sensorId, metric, dayStart, bucketSeconds, qualityMask, sourceScope,
+        algorithmVersion, sensorId, metric, dayStart, bucketSeconds, qualityMask, sourceScope,
       ]);
       await client.query(`INSERT INTO ${qualifiedName(this.schema, "measurement_ordered_rollups")}
         SELECT * FROM stugu_ordered_rollup_stage`);
       await client.query(`UPDATE ${qualifiedName(this.schema, "measurement_ordered_rollup_dirty")}
-        SET clean_seq = current_seq, sealed_until = $9::TIMESTAMPTZ, lease_token = NULL, lease_until = NULL,
+        SET clean_seq = current_seq, built_algorithm_version = $10::INTEGER, sealed_until = $9::TIMESTAMPTZ,
+          lease_token = NULL, lease_until = NULL,
           attempt_count = 0, last_error = NULL, updated_at = clock_timestamp()
         WHERE sensor_id = $1 AND metric = $2 AND day_start = $3::TIMESTAMPTZ
           AND bucket_seconds = $4::INTEGER AND quality_mask = $5::SMALLINT
           AND source_scope = $6 AND lease_token = $7 AND current_seq = $8::BIGINT`, [
-        sensorId, metric, dayStart, bucketSeconds, qualityMask, sourceScope, leaseToken, generation, sealedUntil,
+        sensorId, metric, dayStart, bucketSeconds, qualityMask, sourceScope, leaseToken, generation, sealedUntil, algorithmVersion,
       ]);
       await client.query("COMMIT");
       return { processed: true, sensorId, metric, dayStart, bucketSeconds, qualityMask, sourceScope, generatedRows, stale: false };
