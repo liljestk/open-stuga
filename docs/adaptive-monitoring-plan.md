@@ -3,8 +3,9 @@
 Status: foundation implementation started in 0.63.0; production adaptive monitoring remains unimplemented.
 
 See the [delivery ledger](analytics-completeness-plan.md) for implemented scope,
-verification and remaining milestones. The initial fixed-baseline harness is
-partial milestone B; no appliance audit, learned model or pilot is implied.
+verification and remaining milestones. The synthetic evaluation reports now
+cover fixed baselines, model qualification and qualified shadow replay.
+Appliance evidence and the prospective pilot remain separate gates.
 
 Date: 11 November 2026.
 
@@ -80,6 +81,15 @@ No historical corpus or multi-Home pilot is presumed available. Missing inputs
 block that capability's promotion, not independent contracts/harness work.
 
 ## Verification work
+
+Run `npm run evaluate:adaptive -- --shadow-replay` for the synthetic climate
+episode receipt. Its first four weeks qualify a model, the fifth gives the
+detector time to accumulate closed-hour errors, and the sixth is held out for
+event scoring. The learned and fixed forecasts use the same synthetic
+availability clock, guarded hours, and episode policy. The receipt reports
+eligible and scored hours, abstentions, matched and unmatched episodes, and
+usable and wall-clock delays per fixture. It is always ineligible for advisory
+promotion. Save optional output outside Git.
 
 Create meaningful tests for these new behaviours rather than mirroring helper
 implementations:

@@ -247,6 +247,14 @@ hours. Qualified thermal models use weather known at issue time, including for
 frozen episodes. Existing indoor-only qualifications stay active for their
 current epochs. Prospective pilot evidence remains open.
 
+The synthetic shadow replay now runs qualified models and paired fixed
+baselines against a separate event week. It detected the temperature,
+humidity and CO2 steps in two usable hours each. The learned detector also
+opened unmatched episodes in several nuisance fixtures, including a known
+opening, a weather front, late backfill and a late heating transition. Model
+qualification and synthetic detection leave promotion pending independent
+evidence and remediation of the false episodes.
+
 Approved temperature reference groups now build a same-Home shadow baseline
 from independently sealed paired hours. Four chronological weeks qualify the
 offset and peer agreement, with at least 120 calibration pairs. Shadow

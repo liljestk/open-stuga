@@ -6,15 +6,20 @@ import { replayAdaptiveBaseline } from "../apps/api/src/analytics/adaptive-monit
 import { adaptiveEvaluationScenarios } from "../apps/api/src/analytics/adaptive-monitoring/scenarios.js";
 import { ADAPTIVE_CLIMATE_QUALIFICATION_VERSION, qualifyAdaptiveClimateModel } from "../apps/api/src/analytics/adaptive-monitoring/climate-qualification.js";
 import { HOUR_MS } from "../apps/api/src/analytics/forecast/models.js";
+import { replayFixedShadowClimate, replayQualifiedClimate } from "../apps/api/src/analytics/adaptive-monitoring/qualified-replay.js";
+import {
+  qualifiedReplayScenarios, SHADOW_EVALUATION_FROM, SHADOW_EVALUATION_TO, SHADOW_EVIDENCE_POLICY,
+} from "../apps/api/src/analytics/adaptive-monitoring/qualified-replay-scenarios.js";
 
 const args = process.argv.slice(2);
 const qualifyClimate = args[0] === "--climate-qualification";
-if (qualifyClimate) args.shift();
+const shadowReplay = args[0] === "--shadow-replay";
+if (qualifyClimate || shadowReplay) args.shift();
 if (args.length && (args.length !== 2 || args[0] !== "--output" || !args[1])) {
-  throw new Error("Usage: npm run evaluate:adaptive -- [--climate-qualification] [--output PATH]");
+  throw new Error("Usage: npm run evaluate:adaptive -- [--climate-qualification | --shadow-replay] [--output PATH]");
 }
 const scenarios = adaptiveEvaluationScenarios();
-const results = (qualifyClimate ? [] : scenarios).flatMap((scenario) => (["persistence", "same-hour-yesterday"] as const).map((baseline) => {
+const results = (qualifyClimate || shadowReplay ? [] : scenarios).flatMap((scenario) => (["persistence", "same-hour-yesterday"] as const).map((baseline) => {
   const replay = replayAdaptiveBaseline({
     evidence: scenario.evidence,
     policy: { epochId: "synthetic-epoch", dataMode: "live", trustworthyFrom: 0 },
@@ -81,7 +86,56 @@ function climateReceipt() {
   };
 }
 
-const receipt = qualifyClimate ? climateReceipt() : baselineReceipt;
+function shadowMetrics(series: ReturnType<typeof replayFixedShadowClimate>, event: { from: number; to: number } | null) {
+  const points = series.filter((point) => point.hour >= SHADOW_EVALUATION_FROM);
+  const eligible = points.filter((point) => point.observed !== null && !point.guarded);
+  const opened = points.filter((point) => point.opened);
+  const eventHours = event ? points.filter((point) => point.hour >= event.from && point.hour < event.to) : [];
+  const detection = eventHours.find((point) => point.opened);
+  const abstentionsByReason: Record<string, number> = {};
+  for (const point of points.filter((point) => !point.scored)) {
+    abstentionsByReason[point.reason] = (abstentionsByReason[point.reason] ?? 0) + 1;
+  }
+  const scoredHours = points.filter((point) => point.scored).length;
+  return {
+    eligibleHours: eligible.length, scoredHours, abstainedHours: points.length - scoredHours, abstentionsByReason,
+    candidateEpisodes: opened.length, unmatchedEpisodes: opened.length - Number(detection !== undefined),
+    eventExpected: event !== null, eventDetected: Boolean(detection),
+    eventAbstained: event !== null && !eventHours.some((point) => point.scored),
+    wallClockDelayHours: detection && event ? (detection.decidedAt - event.from) / HOUR_MS : null,
+    usableDelayHours: detection ? eventHours.filter((point) => point.hour <= detection.hour && point.scored).length : null,
+  };
+}
+
+function shadowReceipt() {
+  const fixtures = qualifiedReplayScenarios();
+  return {
+    purpose: "synthetic-qualified-shadow-replay",
+    advisoryEligible: false,
+    algorithmVersion: ADAPTIVE_MONITORING_VERSION,
+    qualificationVersion: ADAPTIVE_CLIMATE_QUALIFICATION_VERSION,
+    fixtureVersion: "adaptive-shadow-scenarios/v1",
+    datasetDigest: createHash("sha256").update(JSON.stringify(fixtures)).digest("hex"),
+    limitations: ["Fixed synthetic capture cadence. Fixture events and false episodes do not estimate accuracy in Homes."],
+    results: fixtures.map((fixture) => {
+      const input = { ...fixture, policy: SHADOW_EVIDENCE_POLICY, to: SHADOW_EVALUATION_TO };
+      const replay = replayQualifiedClimate(input);
+      return {
+        scenario: fixture.id, metric: fixture.metric,
+        qualification: replay.qualification.state,
+        qualificationReason: replay.qualification.reason,
+        selectedModel: replay.qualification.candidates[0]?.policy.kind ?? null,
+        qualified: shadowMetrics(replay.points, fixture.event),
+        fixed: {
+          persistence: shadowMetrics(replayFixedShadowClimate(input, "persistence"), fixture.event),
+          seasonal: shadowMetrics(replayFixedShadowClimate(input, "seasonal"), fixture.event),
+        },
+      };
+    }),
+  };
+}
+
+const receipt = shadowReplay ? shadowReceipt() : qualifyClimate ? climateReceipt() : baselineReceipt;
 const serialized = `${JSON.stringify(receipt, null, 2)}\n`;
 if (args[1]) writeFileSync(resolve(args[1]), serialized, { flag: "wx" });
 process.stdout.write(serialized);
