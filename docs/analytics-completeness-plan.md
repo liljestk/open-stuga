@@ -342,6 +342,8 @@ Snapshot streams and findings pages resolve evidence epochs in one read
 transaction per batch. They reuse Home settings, enabled metric lookups and
 prepared statements while checking stream eligibility and comparison approval
 against the current configuration.
+Visibility checks read sensor ownership directly, and stream progress reads
+reuse prepared queries for closed-hour coverage, decisions and artifact limits.
 
 Reuse the existing forecasters and reliability rules. Their six-hour forecast
 display gate is not a qualification gate for one-hour anomaly detection. Freeze

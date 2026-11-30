@@ -128,15 +128,27 @@ describe("Adaptive Home shadow findings routes", () => {
     db.createSensor({ id: "snapshot-warming", houseId, floorId: db.getHouse(houseId)!.floors[0]!.id, name: "Warming",
       model: "Test", room: "", x: 1, y: 1, z: 1, tags: [], enabled: true, temperatureEntityId: "sensor.fixture_warming" });
     const closedThrough = Math.floor(Date.now() / hour) * hour;
-    db.db.prepare(`INSERT INTO adaptive_climate_detector_hours
+    const decide = db.db.prepare(`INSERT INTO adaptive_climate_detector_hours
       (epoch_id, target_hour, decided_at, error, calibration_json, admitted, reason)
-      VALUES (?, ?, ?, 0, '{}', 1, 'calibrated')`).run(epochId, closedThrough - hour, Date.now());
+      VALUES (?, ?, ?, 0, '{}', 1, ?)`);
+    decide.run(epochId, closedThrough - hour, Date.now(), "calibrated");
+    decide.run(epochId, closedThrough, closedThrough + hour, "evidence-gap");
+    const capture = db.db.prepare(`INSERT INTO adaptive_hourly_evidence
+      (epoch_id, hour, captured_at, value, coverage, observation_source, gap_reason) VALUES (?, ?, ?, ?, ?, ?, ?)`);
+    capture.run(epochId, closedThrough - 25 * hour, closedThrough - 24 * hour, 20, 1, "synthetic", null);
+    capture.run(epochId, closedThrough - 24 * hour, closedThrough - 23 * hour, 20, 1, "synthetic", null);
+    capture.run(epochId, closedThrough - hour, closedThrough, null, 0, null, "missing");
+    const rejected = db.ensureAdaptiveEvidenceEpoch({ houseId, dataMode: "demo", sensorId: "snapshot-warming",
+      metric: "temperature", purpose: "climate" })!;
+    db.db.prepare(`INSERT INTO adaptive_climate_artifacts (epoch_id, algorithm_version, evaluated_through, recorded_at, input_digest, report_json)
+      VALUES (?, 'fixture', ?, ?, 'fixture', '{"state":"rejected"}')`).run(rejected.id, closedThrough, Date.now());
     const all = await owner.agent.get(snapshotPath).query({ dataMode: "demo" }).expect(200);
     expect(isAdaptiveHomeSnapshot(all.body)).toBe(true);
     expect(all.headers["cache-control"]).toBe("private, no-store");
     expect(all.body.streams.items).toEqual(expect.arrayContaining([
-      expect.objectContaining({ sensorId: "shadow-fixture", state: "ready", evaluatedThrough: new Date(closedThrough).toISOString() }),
-      expect.objectContaining({ sensorId: "snapshot-warming", state: "collecting" }),
+      expect.objectContaining({ sensorId: "shadow-fixture", state: "ready", coverage: 1 / 24,
+        evaluatedThrough: new Date(closedThrough).toISOString() }),
+      expect.objectContaining({ sensorId: "snapshot-warming", state: "collecting", reason: "qualification-rejected", coverage: 0 }),
     ]));
     const first = (await owner.agent.get(snapshotPath).query({ dataMode: "demo", limit: 1 }).expect(200)).body;
     expect(first.snapshotId).toBe(all.body.snapshotId);
