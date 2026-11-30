@@ -1,6 +1,6 @@
 import type { AdaptiveEvidenceEpoch, AdaptiveEvidenceScope, MeasurementDefinition } from "@climate-twin/contracts";
 import {
-  ADAPTIVE_CADENCE_LOOKBACK_MS, ADAPTIVE_CAPTURE_HORIZON_MS, ADAPTIVE_HOUR_RETENTION_MS, ADAPTIVE_MAX_CADENCE_ROWS,
+  ADAPTIVE_CADENCE_LOOKBACK_MS, ADAPTIVE_CAPTURE_BATCH_HOURS, ADAPTIVE_CAPTURE_HORIZON_MS, ADAPTIVE_HOUR_RETENTION_MS, ADAPTIVE_MAX_CADENCE_ROWS,
   ADAPTIVE_MAX_HOUR_ROWS, expectedCadenceMs, isObservedSource, missingHour, summarizeClosedHour,
   type ClosedHour, type HourGap,
 } from "../../analytics/adaptive-monitoring/closed-hour.js";
@@ -81,8 +81,8 @@ function localPrunedThrough(database: DatabaseInternals): number {
   return row ? Date.parse(row.value) : Number.NEGATIVE_INFINITY;
 }
 
-function summarize(database: DatabaseInternals, epoch: AdaptiveEvidenceEpoch, { hour, capturedAt }: {
-  hour: number; capturedAt: number;
+function summarize(database: DatabaseInternals, epoch: AdaptiveEvidenceEpoch, { hour, capturedAt, prunedThrough }: {
+  hour: number; capturedAt: number; prunedThrough: number;
 }): ClosedHour {
   const rows = rawRows(database, { epoch, from: hour, to: hour + HOUR_MS, capturedAt });
   if (rows.length > ADAPTIVE_MAX_HOUR_ROWS) return missingHour("row-limit");
@@ -94,7 +94,7 @@ function summarize(database: DatabaseInternals, epoch: AdaptiveEvidenceEpoch, { 
   const source = observations[0]?.source;
   const prior = database.db.prepare("SELECT observation_source AS source FROM adaptive_epoch_observation_sources WHERE epoch_id = ?")
     .get(epoch.id) as { source: string } | undefined;
-  const from = Math.max(hour - ADAPTIVE_CADENCE_LOOKBACK_MS, Date.parse(epoch.effectiveAt), localPrunedThrough(database));
+  const from = Math.max(hour - ADAPTIVE_CADENCE_LOOKBACK_MS, Date.parse(epoch.effectiveAt), prunedThrough);
   const priorTimes = source ? rawRows(database, { epoch, from, to: hour, capturedAt, source })
     .flatMap((row) => {
       const time = observedTime(row, definition);
@@ -123,15 +123,34 @@ function inCaptureWindow(epoch: AdaptiveEvidenceEpoch, hour: number, now: number
     && now >= Date.parse(epoch.recordedAt);
 }
 
+function sealHour(database: DatabaseInternals, epoch: AdaptiveEvidenceEpoch, { hour, prunedThrough }: {
+  hour: number; prunedThrough: number;
+}): CaptureResult {
+  const capturedAt = Date.now();
+  if (!inCaptureWindow(epoch, hour, capturedAt)) return { status: "outside-capture-window" };
+  if (!(hour >= prunedThrough)) return { status: "local-history-incomplete" };
+  const capture = { hour, capturedAt, outcome: summarize(database, epoch, { hour, capturedAt, prunedThrough }) };
+  storeCapture(database, epoch.id, capture);
+  sealAdaptiveWeather(database, epoch, capture);
+  return { status: "sealed", capture };
+}
+
+function validCaptureRange(from: number, to: number): boolean {
+  return Number.isSafeInteger(from) && Number.isSafeInteger(to) && from % HOUR_MS === 0 && to % HOUR_MS === 0
+    && from < to && to - from <= ADAPTIVE_CAPTURE_BATCH_HOURS * HOUR_MS;
+}
+
 declare module "../core.js" {
   interface DatabaseInternals {
     captureAdaptiveHour(input: HourCapture): CaptureResult;
+    captureAdaptiveHours(input: HourRange): CaptureResult[];
     readAdaptiveHours(input: HourRange): CapturedHour[];
     pruneAdaptiveHours(): number;
   }
 
   interface ClimateDatabaseCore {
     captureAdaptiveHour(input: HourCapture): CaptureResult;
+    captureAdaptiveHours(input: HourRange): CaptureResult[];
     readAdaptiveHours(input: HourRange): CapturedHour[];
     pruneAdaptiveHours(): number;
   }
@@ -139,19 +158,24 @@ declare module "../core.js" {
 
 registerDatabaseMethods({
   captureAdaptiveHour({ scope, epochId, hour }: HourCapture): CaptureResult {
+    return this.captureAdaptiveHours({ scope, epochId, from: hour, to: hour + HOUR_MS })[0]!;
+  },
+  captureAdaptiveHours({ scope, epochId, from, to }: HourRange): CaptureResult[] {
     return this.immediateTransaction(() => {
       const epoch = this.readAdaptiveEvidenceEpoch(scope);
-      if (epoch?.id !== epochId) return { status: "epoch-changed" };
-      if (!Number.isSafeInteger(hour) || hour % HOUR_MS !== 0) return { status: "outside-capture-window" };
-      const [sealed] = captureRows(this, { epochId, from: hour, to: hour + HOUR_MS });
-      if (sealed?.hour === hour) return { status: "sealed", capture: toCapture(epoch, sealed) };
-      const capturedAt = Date.now();
-      if (!inCaptureWindow(epoch, hour, capturedAt)) return { status: "outside-capture-window" };
-      if (!(hour >= localPrunedThrough(this))) return { status: "local-history-incomplete" };
-      const capture = { hour, capturedAt, outcome: summarize(this, epoch, { hour, capturedAt }) };
-      storeCapture(this, epochId, capture);
-      sealAdaptiveWeather(this, epoch, capture);
-      return { status: "sealed", capture };
+      if (epoch?.id !== epochId) return [{ status: "epoch-changed" }];
+      if (!validCaptureRange(from, to)) return [{ status: "outside-capture-window" }];
+      const existing = new Map(captureRows(this, { epochId, from, to }).map((row) => [row.hour, row]));
+      const results: CaptureResult[] = [];
+      let prunedThrough: number | undefined;
+      for (let hour = from; hour < to; hour += HOUR_MS) {
+        const sealed = existing.get(hour);
+        const result: CaptureResult = sealed ? { status: "sealed", capture: toCapture(epoch, sealed) }
+          : sealHour(this, epoch, { hour, prunedThrough: prunedThrough ??= localPrunedThrough(this) });
+        results.push(result);
+        if (result.status === "outside-capture-window") break;
+      }
+      return results;
     });
   },
   readAdaptiveHours({ scope, epochId, from, to }: HourRange): CapturedHour[] {

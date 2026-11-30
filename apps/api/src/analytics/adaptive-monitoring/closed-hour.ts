@@ -3,6 +3,7 @@ import type { AdaptiveHourlyEvidence, DataMode } from "@climate-twin/contracts";
 import { HOUR_MS } from "../forecast/models.js";
 
 export const ADAPTIVE_CAPTURE_HORIZON_MS = 48 * HOUR_MS;
+export const ADAPTIVE_CAPTURE_BATCH_HOURS = 2;
 export const ADAPTIVE_HOUR_RETENTION_MS = 90 * 24 * HOUR_MS;
 export const ADAPTIVE_MAX_HOUR_ROWS = 4_096;
 export const ADAPTIVE_CADENCE_LOOKBACK_MS = 72 * HOUR_MS;

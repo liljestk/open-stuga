@@ -344,6 +344,9 @@ prepared statements while checking stream eligibility and comparison approval
 against the current configuration.
 Visibility checks read sensor ownership directly, and stream progress reads
 reuse prepared queries for closed-hour coverage, decisions and artifact limits.
+The worker seals up to two closed hours and their progress checkpoint in a
+single transaction, rechecks the epoch on every batch, and yields between
+batches so foreground requests and cancellation can run.
 
 Reuse the existing forecasters and reliability rules. Their six-hour forecast
 display gate is not a qualification gate for one-hour anomaly detection. Freeze

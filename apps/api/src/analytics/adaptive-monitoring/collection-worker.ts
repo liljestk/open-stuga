@@ -8,7 +8,7 @@ import { HOUR_MS } from "../forecast/models.js";
 import {
   AnalyticsCapacityError, BACKGROUND_ANALYTICS_STARTUP_GRACE_MS, type AnalyticsWorkLimiter,
 } from "../work-limiter.js";
-import { ADAPTIVE_CAPTURE_HORIZON_MS } from "./closed-hour.js";
+import { ADAPTIVE_CAPTURE_BATCH_HOURS, ADAPTIVE_CAPTURE_HORIZON_MS } from "./closed-hour.js";
 import { AdaptiveCollectionStore } from "./collection-store.js";
 import { AdaptiveClimateArtifacts } from "./climate-artifacts.js";
 import { AdaptiveClimateLedger } from "./climate-ledger.js";
@@ -212,16 +212,17 @@ export class AdaptiveCollectionWorker {
       this.#store.nextHour(epoch.id) ?? 0,
     );
     const limit = Math.min(firstHour + MAX_HOURS_PER_STREAM * HOUR_MS, Math.floor(now / HOUR_MS) * HOUR_MS);
-    for (let hour = firstHour; hour < limit; hour += HOUR_MS) {
+    const batchWindow = ADAPTIVE_CAPTURE_BATCH_HOURS * HOUR_MS;
+    for (let from = firstHour; from < limit; from += batchWindow) {
       signal.throwIfAborted();
-      const outcome = this.#store.capture(scope, epoch, hour);
-      if (outcome === "scope-changed") {
+      const progress = this.#store.captureHours(scope, { epochId: epoch.id, from, to: Math.min(limit, from + batchWindow) });
+      this.#progress.observations += progress.observations;
+      this.#progress.gaps += progress.gaps;
+      this.#progress.unavailableHours += progress.unavailableHours;
+      if (progress.scopeChanged) {
         this.#progress.scopeChanges += 1;
         return;
       }
-      if (outcome === "observation") this.#progress.observations += 1;
-      if (outcome === "gap") this.#progress.gaps += 1;
-      if (outcome === "unavailable") this.#progress.unavailableHours += 1;
       await yieldToEventLoop();
     }
     if (this.#progress.qualifications === 0 && await this.#climateArtifacts.evaluate(epoch, signal)) {

@@ -1,4 +1,4 @@
-import { ADAPTIVE_METRICS, type AdaptiveEvidenceEpoch, type AdaptiveEvidenceScope, type AdaptiveMetric, type DataMode } from "@climate-twin/contracts";
+import { ADAPTIVE_METRICS, type AdaptiveEvidenceScope, type AdaptiveMetric, type DataMode } from "@climate-twin/contracts";
 import type { ClimateDatabase } from "../../db.js";
 import { HOUR_MS } from "../forecast/models.js";
 import { ADAPTIVE_HOUR_RETENTION_MS } from "./closed-hour.js";
@@ -20,7 +20,7 @@ const SUPPORTED_STREAM = `(
 )`;
 
 interface Cursor { house_id: string; sensor_id: string; metric: AdaptiveMetric }
-type CollectionHourOutcome = "observation" | "gap" | "unavailable" | "scope-changed";
+interface CaptureBatchProgress { observations: number; gaps: number; unavailableHours: number; scopeChanged: boolean }
 
 export class AdaptiveCollectionStore {
   constructor(private readonly database: ClimateDatabase) {}
@@ -90,20 +90,39 @@ export class AdaptiveCollectionStore {
     return row?.next_hour ?? null;
   }
 
-  capture(scope: AdaptiveEvidenceScope, epoch: AdaptiveEvidenceEpoch, hour: number): CollectionHourOutcome {
+  captureHours(scope: AdaptiveEvidenceScope, { epochId, from, to }: {
+    epochId: string; from: number; to: number;
+  }): CaptureBatchProgress {
     return this.database.transaction(() => {
-      const result = this.database.captureAdaptiveHour({ scope, epochId: epoch.id, hour });
-      if (result.status !== "sealed" && result.status !== "local-history-incomplete") return "scope-changed";
-      const unavailable = result.status === "local-history-incomplete";
+      const results = this.database.captureAdaptiveHours({ scope, epochId, from, to });
+      const progress = { observations: 0, gaps: 0, unavailableHours: 0, scopeChanged: false };
+      const unavailable: number[] = [];
+      let next = from;
+      for (const [index, result] of results.entries()) {
+        const hour = from + index * HOUR_MS;
+        if (result.status === "sealed") {
+          if (result.capture.outcome.evidence) progress.observations += 1;
+          else progress.gaps += 1;
+        } else if (result.status === "local-history-incomplete") {
+          unavailable.push(hour);
+        } else {
+          progress.scopeChanged = true;
+          break;
+        }
+        next = hour + HOUR_MS;
+      }
+      progress.unavailableHours = unavailable.length;
+      if (next === from) return progress;
+      const previous = unavailable.length ? this.nextHour(epochId) ?? from : from;
+      const newUnavailable = unavailable.filter((hour) => hour >= previous);
       this.database.db.prepare(`INSERT INTO adaptive_collection_progress
         (epoch_id, next_hour, unavailable_hours, last_unavailable_hour) VALUES (?, ?, ?, ?)
         ON CONFLICT(epoch_id) DO UPDATE SET next_hour = excluded.next_hour,
           unavailable_hours = adaptive_collection_progress.unavailable_hours + excluded.unavailable_hours,
           last_unavailable_hour = coalesce(excluded.last_unavailable_hour, adaptive_collection_progress.last_unavailable_hour)
         WHERE excluded.next_hour > adaptive_collection_progress.next_hour`)
-        .run(epoch.id, hour + HOUR_MS, unavailable ? 1 : 0, unavailable ? hour : null);
-      if (result.status === "sealed") return result.capture.outcome.evidence ? "observation" : "gap";
-      return "unavailable";
+        .run(epochId, next, newUnavailable.length, newUnavailable.at(-1) ?? null);
+      return progress;
     });
   }
 }

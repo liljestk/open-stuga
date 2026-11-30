@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DataMode } from "@climate-twin/contracts";
 import { AdaptiveCollectionWorker } from "../src/analytics/adaptive-monitoring/collection-worker.js";
+import { AdaptiveCollectionStore } from "../src/analytics/adaptive-monitoring/collection-store.js";
 import { AdaptiveClimateArtifacts } from "../src/analytics/adaptive-monitoring/climate-artifacts.js";
 import { AdaptiveClimateLedger } from "../src/analytics/adaptive-monitoring/climate-ledger.js";
 import { ADAPTIVE_HOUR_RETENTION_MS } from "../src/analytics/adaptive-monitoring/closed-hour.js";
@@ -101,6 +102,35 @@ describe("Adaptive Home shadow collection", () => {
       .toEqual({ count: 4 });
     expect(captured().count).toBe(256);
     expect(captured().last).toBeLessThan(Math.floor(Date.now() / HOUR_MS) * HOUR_MS);
+  });
+
+  it("commits each capture batch with its checkpoint and counts unavailable history once on retry", () => {
+    database.activateRealDataMode();
+    createHome();
+    addStream("batch-target");
+    enable("live");
+    const scope = { houseId: homeId, sensorId: "batch-target", dataMode: "live", metric: "temperature", purpose: "climate" } as const;
+    const epoch = database.ensureAdaptiveEvidenceEpoch(scope)!;
+    const firstHour = Math.ceil(Date.parse(epoch.effectiveAt) / HOUR_MS) * HOUR_MS;
+    const secondHour = firstHour + HOUR_MS;
+    const through = secondHour + HOUR_MS;
+    vi.setSystemTime(through + 1000);
+    const store = new AdaptiveCollectionStore(database);
+    const captureBatch = () => store.captureHours(scope, { epochId: epoch.id, from: firstHour, to: through });
+    const db = database.db;
+    db.exec(`CREATE TEMP TRIGGER block_second_capture BEFORE INSERT ON adaptive_hourly_evidence
+      WHEN NEW.hour = ${secondHour} BEGIN SELECT RAISE(ABORT, 'fixture capture failure'); END`);
+    expect(captureBatch).toThrow("fixture capture failure");
+    expect(captured().count).toBe(0);
+    expect(store.nextHour(epoch.id)).toBeNull();
+    db.exec("DROP TRIGGER block_second_capture");
+    db.prepare("INSERT INTO metadata (key, value) VALUES ('adaptive_local_measurements_pruned_through', ?)")
+      .run(new Date(secondHour).toISOString());
+    expect(captureBatch()).toEqual({ observations: 0, gaps: 1, unavailableHours: 1, scopeChanged: false });
+    expect(captureBatch()).toEqual({ observations: 0, gaps: 1, unavailableHours: 1, scopeChanged: false });
+    expect(captured()).toEqual({ count: 1, first: secondHour, last: secondHour });
+    expect(db.prepare("SELECT next_hour, unavailable_hours, last_unavailable_hour FROM adaptive_collection_progress WHERE epoch_id = ?")
+      .get(epoch.id)).toEqual({ next_hour: through, unavailable_hours: 1, last_unavailable_hour: firstHour });
   });
 
   it("drains a bounded legacy review backlog before pruning expired hourly detail", async () => {
