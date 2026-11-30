@@ -91,6 +91,12 @@ eligible and scored hours, abstentions, matched and unmatched episodes, and
 usable and wall-clock delays per fixture. It is always ineligible for advisory
 promotion. Save optional output outside Git.
 
+Forecast input policy v2 excludes sealed captures outside the collection
+horizon and hours with a guard already recorded at forecast issue. The same
+fence applies at the original cutoff of a frozen forecast. The replay includes
+the previous input policy on the original fixtures for comparison. That
+fixture informed the fix and serves as a regression check.
+
 Run `npm run evaluate:adaptive -- --reference-replay` for separate temperature
 reference evidence. It compares the qualified offset with a first-week fixed
 offset at a 0.7 C threshold and the existing Home Performance offset statistic

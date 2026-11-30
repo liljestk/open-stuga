@@ -1,6 +1,7 @@
 import type { AdaptiveHourlyEvidence, AdaptiveMetric } from "@climate-twin/contracts";
 import { HOUR_MS, hourStart } from "../forecast/models.js";
 import type { ClimateContextGuard } from "./climate-context.js";
+import { climateForecastEvidence } from "./climate-forecast-evidence.js";
 import { qualifyAdaptiveClimateModel, type ClimateQualificationResult } from "./climate-qualification.js";
 import { CausalClimatePredictor, climateBaselines, outdoorHours, type AdaptiveOutdoorHour, type ClimateModelPolicy } from "./climate-prediction.js";
 import { knownContextGuard } from "./context-window.js";
@@ -15,6 +16,7 @@ interface QualifiedReplayInput {
   context?: readonly ClimateContextGuard[];
   policy: EvidencePolicy;
   to: number;
+  forecastEvidence?: "legacy" | "bounded";
 }
 
 interface ReplayForecast {
@@ -48,10 +50,12 @@ function scoreReplayHour(input: {
   history: ResidualEvidence[];
   metric: AdaptiveMetric;
   context: readonly ClimateContextGuard[];
+  guardedAt: Map<number, number>;
 }): ReplayPoint {
   const { hour, now, forecast, state, history, metric } = input;
   const target = input.target && input.target.availableAt <= now ? input.target : undefined;
   const guard = target ? knownContextGuard(input.context, { hour, knownAt: target.availableAt }) : undefined;
+  if (guard) input.guardedAt.set(hour, now);
   const error = forecast && target ? target.value - forecast.value : null;
   const directionBefore = state.departure.direction;
   const decision = detectProspectiveDeparture({
@@ -105,6 +109,7 @@ function replayPoints(input: QualifiedReplayInput, { from, model }: { from: numb
   const context = input.context ?? [];
   const forecasts = new Map<number, ReplayForecast>();
   const history: ResidualEvidence[] = [];
+  const guardedAt = new Map<number, number>();
   const state = initialDetectorState();
   const points: ReplayPoint[] = [];
   // Every cycle seals a finished hour before publishing the next forecast.
@@ -115,15 +120,16 @@ function replayPoints(input: QualifiedReplayInput, { from, model }: { from: numb
     const visible = evidenceByHour(input.evidence.filter((point) => point.availableAt <= now), input.policy);
     if (hour >= from) {
       points.push(scoreReplayHour({ hour, now, target: visible.get(hour), forecast: forecasts.get(hour),
-        state, history, metric: input.metric, context }));
+        state, history, metric: input.metric, context, guardedAt }));
     }
     const breach = state.departure.frozenAt;
     if (!model || state.expired || (breach !== null && now - breach >= FROZEN_MODEL_LIFETIME_MS)) continue;
     const next = hourStart(now) + HOUR_MS;
     const frozenAt = state.frozen?.issuedAt ?? null;
     const knownAt = frozenAt ?? now;
-    const target = frozenAt === null ? visible
+    const evidence = frozenAt === null ? visible
       : evidenceByHour(input.evidence.filter((point) => point.availableAt <= knownAt), input.policy);
+    const target = input.forecastEvidence === "legacy" ? evidence : climateForecastEvidence({ target: evidence, guardedAt, knownAt });
     const value = forecastValue(input, { model, next, now, frozenAt, target });
     if (value !== null && Number.isFinite(value)) forecasts.set(next, { issuedAt: now, frozenAt, value });
   }

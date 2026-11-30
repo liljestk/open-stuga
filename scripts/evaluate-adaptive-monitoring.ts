@@ -6,6 +6,7 @@ import { replayAdaptiveBaseline } from "../apps/api/src/analytics/adaptive-monit
 import { adaptiveEvaluationScenarios } from "../apps/api/src/analytics/adaptive-monitoring/scenarios.js";
 import { ADAPTIVE_CLIMATE_QUALIFICATION_VERSION, qualifyAdaptiveClimateModel } from "../apps/api/src/analytics/adaptive-monitoring/climate-qualification.js";
 import { HOUR_MS } from "../apps/api/src/analytics/forecast/models.js";
+import { ADAPTIVE_CLIMATE_FORECAST_VERSION } from "../apps/api/src/analytics/adaptive-monitoring/climate-forecast-evidence.js";
 import { replayFixedShadowClimate, replayQualifiedClimate } from "../apps/api/src/analytics/adaptive-monitoring/qualified-replay.js";
 import {
   qualifiedReplayScenarios, SHADOW_EVALUATION_FROM, SHADOW_EVALUATION_TO, SHADOW_EVIDENCE_POLICY,
@@ -118,9 +119,13 @@ function shadowReceipt() {
     advisoryEligible: false,
     algorithmVersion: ADAPTIVE_MONITORING_VERSION,
     qualificationVersion: ADAPTIVE_CLIMATE_QUALIFICATION_VERSION,
+    forecastEvidenceVersion: ADAPTIVE_CLIMATE_FORECAST_VERSION,
     fixtureVersion: "adaptive-shadow-scenarios/v1",
     datasetDigest: createHash("sha256").update(JSON.stringify(fixtures)).digest("hex"),
-    limitations: ["Fixed synthetic capture cadence. Fixture events and false episodes do not estimate accuracy in Homes."],
+    limitations: [
+      "Fixed synthetic capture cadence. Fixture events and false episodes do not estimate accuracy in Homes.",
+      "The original fixture has already informed the input policy. This comparison is a regression check.",
+    ],
     results: fixtures.map((fixture) => {
       const input = { ...fixture, policy: SHADOW_EVIDENCE_POLICY, to: SHADOW_EVALUATION_TO };
       const replay = replayQualifiedClimate(input);
@@ -130,6 +135,7 @@ function shadowReceipt() {
         qualificationReason: replay.qualification.reason,
         selectedModel: replay.qualification.candidates[0]?.policy.kind ?? null,
         qualified: shadowMetrics(replay.points, fixture.event),
+        legacyQualified: shadowMetrics(replayQualifiedClimate({ ...input, forecastEvidence: "legacy" }).points, fixture.event),
         fixed: {
           persistence: shadowMetrics(replayFixedShadowClimate(input, "persistence"), fixture.event),
           seasonal: shadowMetrics(replayFixedShadowClimate(input, "seasonal"), fixture.event),

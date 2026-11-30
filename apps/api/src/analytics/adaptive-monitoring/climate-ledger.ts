@@ -4,6 +4,7 @@ import type { ClimateDatabase } from "../../db.js";
 import { HOUR_MS, hourStart } from "../forecast/models.js";
 import { AdaptiveClimateArtifacts } from "./climate-artifacts.js";
 import { AdaptiveClimateDetector } from "./climate-detector.js";
+import { ADAPTIVE_CLIMATE_FORECAST_VERSION, climateForecastEvidence } from "./climate-forecast-evidence.js";
 import { CausalClimatePredictor, CLIMATE_FIT_WINDOW_MS, climateBaselines, outdoorHours } from "./climate-prediction.js";
 import { ADAPTIVE_CAPTURE_HORIZON_MS, ADAPTIVE_HOUR_RETENTION_MS } from "./closed-hour.js";
 import { evidenceByHour } from "./evidence.js";
@@ -26,6 +27,8 @@ interface ClimateLedgerEntry {
   observed: number | null;
   gap_reason: string | null;
 }
+
+interface GuardedHour { target_hour: number; decided_at: number }
 
 export class AdaptiveClimateLedger {
   readonly #detector: AdaptiveClimateDetector;
@@ -81,17 +84,24 @@ export class AdaptiveClimateLedger {
       scope: epoch, epochId: epoch.id, from: earliest - CLIMATE_FIT_WINDOW_MS, to: targetHour,
     }).flatMap(({ outcome }) =>
       outcome.evidence && outcome.evidence.availableAt <= issuedAt ? [outcome.evidence] : []);
-    const target = evidenceByHour(points, {
+    const evidence = evidenceByHour(points, {
       epochId: epoch.id, dataMode: epoch.dataMode, trustworthyFrom: Date.parse(epoch.effectiveAt),
     });
+    const guarded = this.database.db.prepare(`SELECT target_hour, decided_at FROM adaptive_climate_detector_hours
+      WHERE epoch_id = ? AND target_hour >= ? AND target_hour < ? AND reason = 'context-guard' AND decided_at <= ?`)
+      .all(epoch.id, earliest - CLIMATE_FIT_WINDOW_MS, targetHour, issuedAt) as unknown as GuardedHour[];
+    const guardedAt = new Map(guarded.map(({ target_hour, decided_at }) => [target_hour, decided_at]));
+    const target = climateForecastEvidence({ target: evidence, guardedAt, knownAt: frozenAt ?? issuedAt });
     const outdoor = outdoorHours(policy.kind === "thermal-relaxation" ? readAdaptiveWeather(this.database, epoch, {
       from: earliest - CLIMATE_FIT_WINDOW_MS - 24 * HOUR_MS, to: earliest, knownAt: frozenAt ?? issuedAt,
     }) : []);
     const predictor = new CausalClimatePredictor({ target, outdoor }, policy);
     const value = frozenAt === null ? predictor.predict(targetHour, issuedAt) : predictor.predictFrozen(targetHour, frozenAt);
-    const { persistence, seasonal } = climateBaselines(target, targetHour, issuedAt);
+    const baselines = frozenAt === null ? target : climateForecastEvidence({ target: evidence, guardedAt, knownAt: issuedAt });
+    const { persistence, seasonal } = climateBaselines(baselines, targetHour, issuedAt);
     const digest = createHash("sha256").update(JSON.stringify([
-      artifact.inputDigest, targetHour, issuedAt, frozenAt, [...target.values()], [...outdoor.values()],
+      ADAPTIVE_CLIMATE_FORECAST_VERSION, artifact.inputDigest, targetHour, issuedAt, frozenAt,
+      [...target.values()], [...outdoor.values()], persistence, seasonal,
     ])).digest("hex");
     const publishedAt = Date.now();
     if (value === null || !Number.isFinite(value) || publishedAt >= targetHour || publishedAt < issuedAt) return 0;

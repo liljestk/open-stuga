@@ -255,6 +255,14 @@ opening, a weather front, late backfill and a late heating transition. Model
 qualification and synthetic detection leave promotion pending independent
 evidence and remediation of the false episodes.
 
+The next forecast input policy kept known opening observations and backfill
+outside the collection horizon out of future forecasts. On the original
+synthetic regression fixtures, that removed two unmatched episodes and
+preserved detection in two usable hours for all three sustained changes. The
+known-opening case scored one fewer hour while a clean forecast origin was
+unavailable. Late heating, temperature recovery and the weather front still
+produced four unmatched episodes in total. Historical decisions are preserved.
+
 Approved temperature reference groups now build a same-Home shadow baseline
 from independently sealed paired hours. Four chronological weeks qualify the
 offset and peer agreement, with at least 120 calibration pairs. Shadow

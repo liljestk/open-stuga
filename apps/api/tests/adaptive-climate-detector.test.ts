@@ -1,5 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { AdaptiveClimateArtifacts } from "../src/analytics/adaptive-monitoring/climate-artifacts.js";
 import { AdaptiveClimateDetector } from "../src/analytics/adaptive-monitoring/climate-detector.js";
+import { AdaptiveClimateLedger } from "../src/analytics/adaptive-monitoring/climate-ledger.js";
 import { CausalClimatePredictor } from "../src/analytics/adaptive-monitoring/climate-prediction.js";
 import { detectProspectiveDeparture, initialDetectorState } from "../src/analytics/adaptive-monitoring/prospective-departure.js";
 import { HOUR_MS, hourStart } from "../src/analytics/forecast/models.js";
@@ -102,5 +104,35 @@ describe("Adaptive Home shadow climate departures", () => {
     expect(drifted.predict(targetHour)).not.toBe(ordinary.predict(targetHour));
     expect(drifted.predictFrozen(targetHour, cutoff)).toBe(20);
     expect(drifted.predictFrozen(targetHour, cutoff)).toBe(ordinary.predictFrozen(targetHour, cutoff));
+  });
+
+  it("uses the recorded guard and age of sealed inputs when publishing a durable forecast", () => {
+    const targetHour = start + 100 * HOUR_MS;
+    const now = targetHour - HOUR_MS + 3_000;
+    const policies = { kind: "daily-profile", parameters: { alpha: 0.05, beta: 0, gamma: 0.2, decay: 0.7, shortBlend: 0, longBlend: 0 } };
+    database.db.prepare(`INSERT INTO adaptive_climate_artifacts
+        (epoch_id, algorithm_version, evaluated_through, recorded_at, input_digest, report_json)
+      VALUES (?, 'adaptive-climate-qualification/v2', ?, ?, 'fixture', ?)`)
+      .run(epoch.id, start, start, JSON.stringify({ state: "technical-pass", candidates: [{ policy: policies }] }));
+    const insert = database.db.prepare(`INSERT INTO adaptive_hourly_evidence
+      (epoch_id, hour, captured_at, value, coverage, observation_source) VALUES (?, ?, ?, ?, 1, 'mock')`);
+    const guarded = targetHour - 2 * HOUR_MS;
+    const backfill = targetHour - 50 * HOUR_MS;
+    for (let hour = start; hour <= guarded; hour += HOUR_MS) {
+      const value = hour === guarded || hour === backfill ? 35 : 20;
+      insert.run(epoch.id, hour, hour === backfill ? now : hour + HOUR_MS + 2_000, value);
+    }
+    database.db.prepare(`INSERT INTO adaptive_climate_detector_hours
+      (epoch_id, target_hour, decided_at, admitted, reason) VALUES (?, ?, ?, 0, 'context-guard')`)
+      .run(epoch.id, guarded, now);
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    try {
+      const ledger = new AdaptiveClimateLedger(database, new AdaptiveClimateArtifacts(database));
+      expect(ledger.advance(epoch)).toEqual({ predictions: 1, outcomes: 0 });
+      expect(ledger.read(scope, { from: targetHour, to: targetHour + HOUR_MS })[0])
+        .toMatchObject({ prediction: 20, persistence: 20, seasonal: 20, issued_at: now });
+    } finally {
+      clock.mockRestore();
+    }
   });
 });

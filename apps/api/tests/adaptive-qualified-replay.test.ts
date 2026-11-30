@@ -56,4 +56,16 @@ describe("qualified Adaptive Home shadow replay", () => {
     }
     expect(coversGuard(replayQualifiedClimate(late).points)).toEqual([]);
   });
+
+  it.each(["known-opening", "late-backfill"])("keeps contaminated input out of later predictions in the %s scenario", (id) => {
+    const input = inputFor(id);
+    const bounded = replayQualifiedClimate(input);
+    const legacy = replayQualifiedClimate({ ...input, forecastEvidence: "legacy" });
+    expect(bounded.qualification).toEqual(legacy.qualification);
+    const contaminated = input.evidence.find(({ time }) => time === SHADOW_EVALUATION_FROM + 30 * HOUR_MS)!;
+    expect(bounded.points.filter(({ issuedAt }) => issuedAt !== null && issuedAt < contaminated.availableAt))
+      .toEqual(legacy.points.filter(({ issuedAt }) => issuedAt !== null && issuedAt < contaminated.availableAt));
+    expect(bounded.points.filter(({ opened }) => opened)).toHaveLength(0);
+    expect(legacy.points.filter(({ opened }) => opened)).toHaveLength(1);
+  });
 });
