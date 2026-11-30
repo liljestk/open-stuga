@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { replayFixedShadowClimate, replayQualifiedClimate } from "../src/analytics/adaptive-monitoring/qualified-replay.js";
 import {
-  qualifiedReplayScenarios, SHADOW_EVALUATION_FROM, SHADOW_EVALUATION_TO, SHADOW_EVIDENCE_POLICY,
+  frozenWeatherReplayScenarios, qualifiedReplayScenarios, SHADOW_EVALUATION_FROM, SHADOW_EVALUATION_TO, SHADOW_EVIDENCE_POLICY,
 } from "../src/analytics/adaptive-monitoring/qualified-replay-scenarios.js";
 import { HOUR_MS } from "../src/analytics/forecast/models.js";
 
@@ -67,5 +67,30 @@ describe("qualified Adaptive Home shadow replay", () => {
       .toEqual(legacy.points.filter(({ issuedAt }) => issuedAt !== null && issuedAt < contaminated.availableAt));
     expect(bounded.points.filter(({ opened }) => opened)).toHaveLength(0);
     expect(legacy.points.filter(({ opened }) => opened)).toHaveLength(1);
+  });
+
+  it("exposes the weather experiment's different result on new holdout cases", () => {
+    const original = inputFor("weather-front");
+    const comparison = [original, ...frozenWeatherReplayScenarios().map((fixture) => ({
+      ...fixture, policy: SHADOW_EVIDENCE_POLICY, to: SHADOW_EVALUATION_TO,
+    }))].map((input) => {
+      const control = replayQualifiedClimate(input);
+      const experiment = replayQualifiedClimate({ ...input, frozenWeather: "forecast-issue" });
+      expect(experiment.qualification).toEqual(control.qualification);
+      const opened = (points: typeof control.points) => points.filter((point) => point.hour >= SHADOW_EVALUATION_FROM && point.opened);
+      if (input.event && input.id === "cold-room-during-warm-front") {
+        const event = input.event;
+        expect(opened(experiment.points).some(({ hour }) => hour >= event.from && hour < event.to)).toBe(false);
+        expect(experiment.points.findLast(({ revision, hour }) => hour < event.from && revision)?.revision)
+          .toEqual({ state: "candidate", direction: "higher" });
+      }
+      if (input.event && input.id === "cold-room-without-front") {
+        for (const { points } of [control, experiment]) {
+          expect(opened(points)).toMatchObject([{ hour: input.event.from + HOUR_MS, revision: { direction: "lower" } }]);
+        }
+      }
+      return [opened(control.points).length, opened(experiment.points).length];
+    });
+    expect(comparison).toEqual([[1, 0], [1, 2], [1, 2], [1, 2], [1, 1]]);
   });
 });

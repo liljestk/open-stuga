@@ -263,6 +263,14 @@ known-opening case scored one fewer hour while a clean forecast origin was
 unavailable. Late heating, temperature recovery and the weather front still
 produced four unmatched episodes in total. Historical decisions are preserved.
 
+The offline weather-driver experiment reduced the original weather-front
+fixture from one unmatched episode to zero. On three new front fixtures it raised
+unmatched episodes from three to six, and both policies missed the new
+cold-room event during a warm front. Both detected the same event without the
+front in two usable hours. The replay reports signed event matches
+and the direction of any episode already active at event onset. The production
+forecast policy remains at v2.
+
 Approved temperature reference groups now build a same-Home shadow baseline
 from independently sealed paired hours. Four chronological weeks qualify the
 offset and peer agreement, with at least 120 calibration pairs. Shadow

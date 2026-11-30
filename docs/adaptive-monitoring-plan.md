@@ -97,6 +97,16 @@ fence applies at the original cutoff of a frozen forecast. The replay includes
 the previous input policy on the original fixtures for comparison. That
 fixture informed the fix and serves as a regression check.
 
+The shadow receipt also evaluates a separate weather-driver candidate. It keeps
+the original indoor origin, fit and calibration and admits weather sealed by
+the later forecast issue only for projection from that origin. The candidate
+removed the original weather-front episode, but raised unmatched counts from
+one to two in each of three new front cases. A warm-front episode that was already
+open in the higher direction masked a subsequent lower-temperature event
+under both policies. Both policies detected the same indoor change in two
+usable hours without a front. The collector keeps using weather from the
+original freeze cutoff.
+
 Run `npm run evaluate:adaptive -- --reference-replay` for separate temperature
 reference evidence. It compares the qualified offset with a first-week fixed
 offset at a 0.7 C threshold and the existing Home Performance offset statistic

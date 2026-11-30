@@ -20,6 +20,17 @@ export interface ClimateInputs {
   outdoor: ReadonlyMap<number, AdaptiveOutdoorHour>;
 }
 
+interface FrozenWeather {
+  issuedAt: number;
+  observed: ClimateInputs["outdoor"];
+}
+
+interface ForecastWindow {
+  at: number;
+  from: number;
+  to: number;
+}
+
 function visibleHours(
   series: ReadonlyMap<number, AdaptiveOutdoorHour>,
   { at, from, to }: { at: number; from: number; to: number },
@@ -45,6 +56,15 @@ export function outdoorHours(points: readonly AdaptiveOutdoorHour[]): Map<number
       && Number.isSafeInteger(point.availableAt) && point.availableAt >= point.time + HOUR_MS) valid.set(point.time, point);
   }
   return valid;
+}
+
+export function climateWeatherAtIssue(
+  points: readonly AdaptiveOutdoorHour[], { cutoff, issuedAt }: { cutoff: number; issuedAt: number },
+) {
+  return {
+    baseline: outdoorHours(points.filter(({ availableAt }) => availableAt <= cutoff)),
+    sinceFreeze: outdoorHours(points.filter(({ availableAt }) => availableAt > cutoff && availableAt <= issuedAt)),
+  };
 }
 
 export function tuneClimatePolicies(input: ClimateInputs, metric: AdaptiveMetric, at: number): ClimateModelPolicy[] {
@@ -107,25 +127,32 @@ export class CausalClimatePredictor {
     return this.#predict({ at, knownAt, anchor: at });
   }
 
-  /** Forecast from the original pre-breach state with no observations admitted since then. */
-  predictFrozen(at: number, cutoff: number): number | null {
+  /** Project the original indoor state and fit. Replay may supply a separate weather driver. */
+  predictFrozen(at: number, cutoff: number, weather?: FrozenWeather): number | null {
     const anchor = hourStart(cutoff) + HOUR_MS;
-    return at >= anchor ? this.#predict({ at, knownAt: cutoff, anchor }) : null;
+    if (at < anchor || (weather && (weather.issuedAt < cutoff || weather.issuedAt > at))) return null;
+    return this.#predict({ at, knownAt: cutoff, anchor, ...(weather ? { weather } : {}) });
   }
 
-  #predict({ at, knownAt, anchor }: { at: number; knownAt: number; anchor: number }): number | null {
+  #predict({ at, knownAt, anchor, weather }: {
+    at: number; knownAt: number; anchor: number; weather?: FrozenWeather;
+  }): number | null {
     const origin = recentKnownTarget(this.input.target, anchor, knownAt);
     if (!origin) return null;
     const window = { at: knownAt, from: anchor - CLIMATE_FIT_WINDOW_MS, to: anchor };
     const history = visibleHours(this.input.target, window);
     const steps = (at - origin.time) / HOUR_MS;
-    return this.#forecast(history, window)?.forecast(origin.time, origin.value, steps)?.at(-1) ?? null;
+    const driver = weather
+      ? lookup(visibleHours(weather.observed, { at: weather.issuedAt, from: origin.time, to: at }))
+      : null;
+    return this.#forecast(history, { window, driver })?.forecast(origin.time, origin.value, steps)?.at(-1) ?? null;
   }
 
-  #forecast(history: HourlyValue[], window: { at: number; from: number; to: number }) {
+  #forecast(history: HourlyValue[], { window, driver }: { window: ForecastWindow; driver: ReturnType<typeof lookup> | null }) {
     if (this.policy.kind === "daily-profile") return profileForecaster(history, this.policy.parameters);
     const parameters = this.#thermalParameters(window.at, this.policy.tauHours);
     const outdoor = lookup(visibleHours(this.input.outdoor, window));
-    return parameters && thermalForecaster(history, outdoor, parameters);
+    const knownOutdoor = driver ? (time: number) => outdoor(time) ?? driver(time) : outdoor;
+    return parameters && thermalForecaster(history, knownOutdoor, parameters);
   }
 }

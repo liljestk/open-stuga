@@ -3,7 +3,7 @@ import { HOUR_MS, hourStart } from "../forecast/models.js";
 import type { ClimateContextGuard } from "./climate-context.js";
 import { climateForecastEvidence } from "./climate-forecast-evidence.js";
 import { qualifyAdaptiveClimateModel, type ClimateQualificationResult } from "./climate-qualification.js";
-import { CausalClimatePredictor, climateBaselines, outdoorHours, type AdaptiveOutdoorHour, type ClimateModelPolicy } from "./climate-prediction.js";
+import { CausalClimatePredictor, climateBaselines, climateWeatherAtIssue, type AdaptiveOutdoorHour, type ClimateModelPolicy } from "./climate-prediction.js";
 import { knownContextGuard } from "./context-window.js";
 import { adaptiveQualificationWindow, evidenceByHour, type EvidencePolicy } from "./evidence.js";
 import { detectProspectiveDeparture, FROZEN_MODEL_LIFETIME_MS, initialDetectorState } from "./prospective-departure.js";
@@ -17,6 +17,7 @@ interface QualifiedReplayInput {
   policy: EvidencePolicy;
   to: number;
   forecastEvidence?: "legacy" | "bounded";
+  frozenWeather?: "forecast-issue";
 }
 
 interface ReplayForecast {
@@ -99,10 +100,13 @@ function forecastValue(input: QualifiedReplayInput, { model, next, now, frozenAt
     const anchor = model === "persistence" && frozenAt !== null ? hourStart(frozenAt) + HOUR_MS : next;
     return climateBaselines(target, anchor, knownAt)[model];
   }
-  const predictor = new CausalClimatePredictor({
-    target, outdoor: outdoorHours((input.outdoor ?? []).filter((point) => point.availableAt <= knownAt)),
-  }, model);
-  return frozenAt === null ? predictor.predict(next, now) : predictor.predictFrozen(next, frozenAt);
+  const { baseline: outdoor, sinceFreeze } = climateWeatherAtIssue(input.outdoor ?? [], { cutoff: knownAt, issuedAt: now });
+  const predictor = new CausalClimatePredictor({ target, outdoor }, model);
+  if (frozenAt === null) return predictor.predict(next, now);
+  const weather = input.frozenWeather === "forecast-issue" && model.kind === "thermal-relaxation"
+    ? { issuedAt: now, observed: sinceFreeze }
+    : undefined;
+  return predictor.predictFrozen(next, frozenAt, weather);
 }
 
 function replayPoints(input: QualifiedReplayInput, { from, model }: { from: number; model?: ReplayModel }): ReplayPoint[] {

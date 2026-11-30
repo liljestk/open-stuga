@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AdaptiveHourlyEvidence } from "@climate-twin/contracts";
-import { CausalClimatePredictor, climateBaselines, outdoorHours, tuneClimatePolicies } from "../src/analytics/adaptive-monitoring/climate-prediction.js";
+import { CausalClimatePredictor, climateBaselines, climateWeatherAtIssue, outdoorHours, tuneClimatePolicies } from "../src/analytics/adaptive-monitoring/climate-prediction.js";
 import { qualifyAdaptiveClimateModel } from "../src/analytics/adaptive-monitoring/climate-qualification.js";
 import { evidenceByHour } from "../src/analytics/adaptive-monitoring/evidence.js";
 import { HOUR_MS } from "../src/analytics/forecast/models.js";
@@ -109,6 +109,38 @@ describe("Adaptive Home climate qualification", () => {
       ? { ...point, availableAt: evaluatedAt + HOUR_MS } : point);
     expect(qualifyAdaptiveClimateModel({ evidence, outdoor: lateHoldout, policy, metric: "temperature", evaluatedAt })
       .candidates.map((candidate) => candidate.policy.kind)).toEqual(["daily-profile"]);
+  });
+
+  it("can evaluate later observed weather without importing later indoor state or refitting the frozen baseline", () => {
+    const cutoff = start + 2 * week + 5_000;
+    const issuedAt = cutoff + 6 * HOUR_MS;
+    const predictedHour = start + 2 * week + 7 * HOUR_MS;
+    const outdoor = fixture((index) => 4 + 9 * Math.sin(index / 26))
+      .map(({ time, value, availableAt }) => ({ time, value, availableAt }));
+    let indoor = 17;
+    const evidence = fixture((index) => {
+      indoor = 0.85 * indoor + 0.15 * (outdoor[index]!.value + 12);
+      return indoor;
+    });
+    const inputs = { target: evidenceByHour(evidence, policy), outdoor: outdoorHours(outdoor) };
+    const selected = tuneClimatePolicies(inputs, "temperature", start + week).find((item) => item.kind === "thermal-relaxation")!;
+    const forecasts = (weather: typeof outdoor, target = inputs.target) => {
+      const { baseline, sinceFreeze } = climateWeatherAtIssue(weather, { cutoff, issuedAt });
+      const predictor = new CausalClimatePredictor({ target, outdoor: baseline }, selected);
+      return {
+        control: predictor.predictFrozen(predictedHour, cutoff)!,
+        experiment: predictor.predictFrozen(predictedHour, cutoff, { issuedAt, observed: sinceFreeze })!,
+      };
+    };
+    const baseline = forecasts(outdoor);
+    const colder = outdoor.map((point) => point.availableAt > cutoff && point.availableAt <= issuedAt
+      ? { ...point, value: point.value - 8 } : point);
+    const colderPrediction = forecasts(colder);
+    expect(colderPrediction.control).toBe(baseline.control);
+    expect(colderPrediction.experiment).toBeLessThan(baseline.experiment);
+    const futureCorrections = colder.map((point) => point.availableAt > issuedAt ? { ...point, value: 50 } : point);
+    const changedIndoor = evidenceByHour(evidence.map((point) => point.availableAt > cutoff ? { ...point, value: 50 } : point), policy);
+    expect(forecasts(futureCorrections, changedIndoor)).toEqual(colderPrediction);
   });
 
   it("requires improvement over both baselines on the same hours and honors timely context guards", () => {

@@ -9,7 +9,7 @@ import { HOUR_MS } from "../apps/api/src/analytics/forecast/models.js";
 import { ADAPTIVE_CLIMATE_FORECAST_VERSION } from "../apps/api/src/analytics/adaptive-monitoring/climate-forecast-evidence.js";
 import { replayFixedShadowClimate, replayQualifiedClimate } from "../apps/api/src/analytics/adaptive-monitoring/qualified-replay.js";
 import {
-  qualifiedReplayScenarios, SHADOW_EVALUATION_FROM, SHADOW_EVALUATION_TO, SHADOW_EVIDENCE_POLICY,
+  frozenWeatherReplayScenarios, qualifiedReplayScenarios, SHADOW_EVALUATION_FROM, SHADOW_EVALUATION_TO, SHADOW_EVIDENCE_POLICY,
 } from "../apps/api/src/analytics/adaptive-monitoring/qualified-replay-scenarios.js";
 import { REFERENCE_COMPARISON_VERSION } from "../apps/api/src/analytics/adaptive-monitoring/reference-policy.js";
 import { replayTemperatureReferences } from "../apps/api/src/analytics/adaptive-monitoring/reference-replay.js";
@@ -91,12 +91,17 @@ function climateReceipt() {
   };
 }
 
-function shadowMetrics(series: ReturnType<typeof replayFixedShadowClimate>, event: { from: number; to: number } | null) {
+function shadowMetrics(
+  series: ReturnType<typeof replayFixedShadowClimate>,
+  event: ReturnType<typeof qualifiedReplayScenarios>[number]["event"],
+) {
   const points = series.filter((point) => point.hour >= SHADOW_EVALUATION_FROM);
   const eligible = points.filter((point) => point.observed !== null && !point.guarded);
   const opened = points.filter((point) => point.opened);
   const eventHours = event ? points.filter((point) => point.hour >= event.from && point.hour < event.to) : [];
-  const detection = eventHours.find((point) => point.opened);
+  const detection = eventHours.find((point) => point.opened && (!event?.direction || point.revision?.direction === event.direction));
+  const priorEpisode = event && series.findLast((point) => point.hour < event.from && point.revision)?.revision;
+  const activeAtEventStart = priorEpisode?.state === "candidate" || priorEpisode?.state === "stale" ? priorEpisode.direction : null;
   const abstentionsByReason: Record<string, number> = {};
   for (const point of points.filter((point) => !point.scored)) {
     abstentionsByReason[point.reason] = (abstentionsByReason[point.reason] ?? 0) + 1;
@@ -106,6 +111,7 @@ function shadowMetrics(series: ReturnType<typeof replayFixedShadowClimate>, even
     eligibleHours: eligible.length, scoredHours, abstainedHours: points.length - scoredHours, abstentionsByReason,
     candidateEpisodes: opened.length, unmatchedEpisodes: opened.length - Number(detection !== undefined),
     eventExpected: event !== null, eventDetected: Boolean(detection),
+    activeAtEventStart,
     eventAbstained: event !== null && !eventHours.some((point) => point.scored),
     wallClockDelayHours: detection && event ? (detection.decidedAt - event.from) / HOUR_MS : null,
     usableDelayHours: detection ? eventHours.filter((point) => point.hour <= detection.hour && point.scored).length : null,
@@ -114,6 +120,7 @@ function shadowMetrics(series: ReturnType<typeof replayFixedShadowClimate>, even
 
 function shadowReceipt() {
   const fixtures = qualifiedReplayScenarios();
+  const weatherFixtures = frozenWeatherReplayScenarios();
   return {
     purpose: "synthetic-qualified-shadow-replay",
     advisoryEligible: false,
@@ -122,9 +129,13 @@ function shadowReceipt() {
     forecastEvidenceVersion: ADAPTIVE_CLIMATE_FORECAST_VERSION,
     fixtureVersion: "adaptive-shadow-scenarios/v1",
     datasetDigest: createHash("sha256").update(JSON.stringify(fixtures)).digest("hex"),
+    frozenWeatherFixtureVersion: "adaptive-frozen-weather-scenarios/v1",
+    frozenWeatherCandidateVersion: "adaptive-frozen-weather-driver/v1",
+    frozenWeatherDatasetDigest: createHash("sha256").update(JSON.stringify(weatherFixtures)).digest("hex"),
     limitations: [
       "Fixed synthetic capture cadence. Fixture events and false episodes do not estimate accuracy in Homes.",
       "The original fixture has already informed the input policy. This comparison is a regression check.",
+      "The optional post-freeze weather driver is an offline candidate. Live forecasts continue to use the original cutoff.",
     ],
     results: fixtures.map((fixture) => {
       const input = { ...fixture, policy: SHADOW_EVIDENCE_POLICY, to: SHADOW_EVALUATION_TO };
@@ -140,6 +151,16 @@ function shadowReceipt() {
           persistence: shadowMetrics(replayFixedShadowClimate(input, "persistence"), fixture.event),
           seasonal: shadowMetrics(replayFixedShadowClimate(input, "seasonal"), fixture.event),
         },
+      };
+    }),
+    frozenWeatherComparison: [...fixtures.filter(({ outdoor }) => outdoor), ...weatherFixtures].map((fixture) => {
+      const input = { ...fixture, policy: SHADOW_EVIDENCE_POLICY, to: SHADOW_EVALUATION_TO };
+      const current = replayQualifiedClimate(input);
+      return {
+        scenario: fixture.id,
+        selectedModel: current.qualification.candidates[0]?.policy.kind ?? null,
+        originalCutoff: shadowMetrics(current.points, fixture.event),
+        forecastIssue: shadowMetrics(replayQualifiedClimate({ ...input, frozenWeather: "forecast-issue" }).points, fixture.event),
       };
     }),
   };

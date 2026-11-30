@@ -14,21 +14,39 @@ interface ReplayScenario {
   id: string;
   metric: AdaptiveMetric;
   evidence: AdaptiveHourlyEvidence[];
-  event: { from: number; to: number } | null;
+  event: { from: number; to: number; direction?: "higher" | "lower" } | null;
   context?: ClimateContextGuard[];
   outdoor?: AdaptiveOutdoorHour[];
 }
 
-function weatherFront(): ReplayScenario {
-  const fixture = scenario({ id: "weather-front" });
+function weatherFront({ id = "weather-front", start = EVENT_HOUR, outdoorShift = -6, indoorShift = 0 }: {
+  id?: string; start?: number; outdoorShift?: number; indoorShift?: number;
+} = {}): ReplayScenario {
+  const fixture = scenario({ id });
+  const indoorEventLength = 16;
+  if (indoorShift !== 0) {
+    fixture.event = {
+      from: (start + 4) * HOUR_MS, to: (start + 4 + indoorEventLength) * HOUR_MS,
+      direction: indoorShift > 0 ? "higher" : "lower",
+    };
+  }
   let indoor = 17;
   fixture.outdoor = fixture.evidence.map((point, hour) => {
-    const outdoor = 4 + 9 * Math.sin(hour / 26) - (hour >= EVENT_HOUR && hour < EVENT_HOUR + 36 ? 6 : 0);
+    const outdoor = 4 + 9 * Math.sin(hour / 26) + (hour >= start && hour < start + 36 ? outdoorShift : 0);
     indoor = 0.85 * indoor + 0.15 * (outdoor + 12);
-    point.value = indoor;
+    point.value = indoor + (hour >= start + 4 && hour < start + 4 + indoorEventLength ? indoorShift : 0);
     return { time: point.time, availableAt: point.availableAt, value: outdoor };
   });
   return fixture;
+}
+
+export function frozenWeatherReplayScenarios(): ReplayScenario[] {
+  return [
+    weatherFront({ id: "shifted-cold-front", start: EVENT_HOUR + 22, outdoorShift: -7 }),
+    weatherFront({ id: "warm-front", start: EVENT_HOUR - 11, outdoorShift: 7 }),
+    weatherFront({ id: "cold-room-during-warm-front", start: EVENT_HOUR - 11, outdoorShift: 7, indoorShift: -4 }),
+    weatherFront({ id: "cold-room-without-front", start: EVENT_HOUR - 11, outdoorShift: 0, indoorShift: -4 }),
+  ];
 }
 
 function scenario({ id, metric = "temperature", center = 18, scale = 1, amount = 0, length = 0, event = false }: {
