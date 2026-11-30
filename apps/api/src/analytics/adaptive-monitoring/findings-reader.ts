@@ -70,10 +70,13 @@ function revision(row: EpisodeRow): AdaptiveFindingRevision {
   };
 }
 
-function finding(database: ClimateDatabase, scope: AdaptiveSettingsScope, row: EpisodeRow): AdaptiveShadowFinding {
-  const current = database.readAdaptiveEvidenceEpoch({ ...scope, sensorId: row.sensor_id, metric: row.metric, purpose: row.purpose });
+function episodeStream(row: EpisodeRow) {
+  return { sensorId: row.sensor_id, metric: row.metric, purpose: row.purpose };
+}
+
+function finding(scope: AdaptiveSettingsScope, row: EpisodeRow, currentEpochId?: string): AdaptiveShadowFinding {
   return {
-    ...revision(row), id: `${row.epoch_id}.${row.direction}`, epochId: row.epoch_id, epochCurrent: current?.id === row.epoch_id,
+    ...revision(row), id: `${row.epoch_id}.${row.direction}`, epochId: row.epoch_id, epochCurrent: currentEpochId === row.epoch_id,
     houseId: scope.houseId, propertyId: row.property_id, sensorId: row.sensor_id, kind: row.purpose, metric: row.metric,
     direction: row.direction, severity: "notice",
   };
@@ -97,8 +100,10 @@ export function adaptiveFindingsPage(database: ClimateDatabase, scope: AdaptiveS
     ) as unknown as EpisodeRow[];
     const page = rows.slice(0, options.limit);
     const last = page.at(-1);
+    const visible = page.filter((row) => options.visible(row.sensor_id));
+    const epochs = database.readAdaptiveEvidenceEpochs(scope, visible.map(episodeStream));
     return {
-      items: page.filter((row) => options.visible(row.sensor_id)).map((row) => finding(database, scope, row)),
+      items: visible.map((row, index) => finding(scope, row, epochs[index]?.id)),
       nextCursor: rows.length > options.limit && last
         ? Buffer.from(JSON.stringify([signature, `${last.epoch_id}.${last.direction}`])).toString("base64url") : null,
     };
@@ -125,7 +130,8 @@ function visibleEpisode(database: ClimateDatabase, scope: AdaptiveSettingsScope,
   const prefix = `${revisionsFrom} SELECT * FROM revisions WHERE epoch_id = ? AND direction = ?`;
   const latest = database.db.prepare(`${prefix} ORDER BY revision DESC LIMIT 1`).get(...parameters) as unknown as EpisodeRow | undefined;
   if (!latest || !options.visible(latest.sensor_id)) return null;
-  return { prefix, parameters, current: finding(database, scope, latest), latestHour: latest.target_hour };
+  const epoch = database.readAdaptiveEvidenceEpoch({ ...scope, ...episodeStream(latest) });
+  return { prefix, parameters, current: finding(scope, latest, epoch?.id), latestHour: latest.target_hour };
 }
 
 export function readVisibleAdaptiveFinding(database: ClimateDatabase, scope: AdaptiveSettingsScope, options: EpisodeAccess): AdaptiveShadowFinding | null {

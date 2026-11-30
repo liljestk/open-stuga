@@ -75,7 +75,10 @@ describe("Adaptive Home evidence epochs", () => {
     changeSettings(approve);
     const currentClimate = database.ensureAdaptiveEvidenceEpoch(climate);
     const first = database.ensureAdaptiveEvidenceEpoch(comparison)!;
+    const streams = [comparison, climate, { ...climate, sensorId: "missing-sensor" }, comparison];
+    expect(database.readAdaptiveEvidenceEpochs(climate, streams)).toEqual([first, currentClimate, null, first]);
     database.updateSensor(reference, { z: 1.3 });
+    expect(database.readAdaptiveEvidenceEpochs(climate, streams)).toEqual([null, currentClimate, null, null]);
     expect(database.readAdaptiveEvidenceEpoch(comparison)).toBeNull();
     expect(database.readAdaptiveEvidenceEpoch(climate)).toEqual(currentClimate);
     expect(database.ensureAdaptiveEvidenceEpoch(comparison)).toBeNull();
@@ -93,6 +96,7 @@ describe("Adaptive Home evidence epochs", () => {
     const humid = database.ensureAdaptiveEvidenceEpoch(humidity)!;
     database.ensureAdaptiveEvidenceEpoch(climate);
     database.updateHouse(houseId, { location: { latitude: 64, longitude: 26, source: "manual" } });
+    expect(database.readAdaptiveEvidenceEpochs(climate, [climate, humidity])).toEqual([null, humid]);
     expect(database.readAdaptiveEvidenceEpoch(climate)).toBeNull();
     expect(database.readAdaptiveEvidenceEpoch(humidity)).toEqual(humid);
     const temperature = database.ensureAdaptiveEvidenceEpoch(climate)!;
@@ -102,6 +106,7 @@ describe("Adaptive Home evidence epochs", () => {
     expect(database.readAdaptiveEvidenceEpoch(climate)).toBeNull();
     const updatedMetric = database.ensureAdaptiveEvidenceEpoch(climate)!;
     const reset = changeSettings({ action: "reset-baseline", baseRevision: 1, dataMode: "demo", reason: "Recalibrated" });
+    expect(database.readAdaptiveEvidenceEpochs(climate, [climate, humidity])).toEqual([null, null]);
     expect(database.readAdaptiveEvidenceEpoch(climate)).toBeNull();
     expect(database.ensureAdaptiveEvidenceEpoch(climate)).toMatchObject({ baselineId: reset.baseline!.id });
     expect(database.ensureAdaptiveEvidenceEpoch(climate)!.id).not.toBe(updatedMetric.id);

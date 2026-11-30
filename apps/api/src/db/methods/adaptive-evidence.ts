@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import type { AdaptiveEvidenceEpoch, AdaptiveEvidenceScope, AdaptiveMonitoringSettings } from "@climate-twin/contracts";
+import type { AdaptiveEvidenceEpoch, AdaptiveEvidenceScope, AdaptiveMonitoringSettings, AdaptiveSettingsScope } from "@climate-twin/contracts";
 import { registerDatabaseMethods, type DatabaseInternals } from "../core.js";
 import { adaptiveConfigurationLookup, readReferenceApprovals, referencePlacementDigest } from "../support/adaptive-configuration.js";
 import { ClimateDataValidationError } from "../support/validation-errors.js";
@@ -12,8 +12,9 @@ interface EpochConfiguration {
   effectiveAt: string;
 }
 
-function generationsFor(database: DatabaseInternals, scope: AdaptiveEvidenceScope, referenceIds: string[]) {
-  const generation = adaptiveConfigurationLookup(database.db);
+type EpochStream = Pick<AdaptiveEvidenceScope, "sensorId" | "metric" | "purpose">;
+
+function generationsFor(generation: ReturnType<typeof adaptiveConfigurationLookup>, scope: AdaptiveEvidenceScope, referenceIds: string[]) {
   return [
     generation("home", scope.houseId),
     scope.purpose === "climate" && scope.metric === "temperature" ? generation("weather", scope.houseId) : undefined,
@@ -43,31 +44,45 @@ function referenceContext(database: DatabaseInternals, scope: AdaptiveEvidenceSc
   }
 }
 
-function effectiveTime(database: DatabaseInternals, boundaries: string[], changes: ReturnType<typeof generationsFor>): string {
-  const trackedFrom = database.db.prepare("SELECT value FROM metadata WHERE key = 'adaptive_evidence_observed_from'")
-    .get() as { value: string } | undefined;
-  if (!trackedFrom) throw new Error("Adaptive configuration tracking is unavailable");
-  const boundary = Math.max(Date.parse(trackedFrom.value), ...boundaries.map((time) => Date.parse(time)),
+function effectiveTime(trackedFrom: number, boundaries: string[], changes: ReturnType<typeof generationsFor>): string {
+  const boundary = Math.max(trackedFrom, ...boundaries.map((time) => Date.parse(time)),
     ...changes.map((change) => change ? Date.parse(change.changed_at) : 0));
   return new Date(boundary).toISOString();
 }
 
-function epochConfiguration(database: DatabaseInternals, scope: AdaptiveEvidenceScope): EpochConfiguration | null {
-  const { houseId, dataMode } = scope;
+function epochConfigurationLookup(database: DatabaseInternals, { houseId, dataMode }: AdaptiveSettingsScope) {
   const settings = database.adaptiveMonitoringSettings({ houseId, dataMode });
-  const sensor = database.getSensor(scope.sensorId);
-  if (!settings.baseline || !sensor?.enabled || sensor.houseId !== houseId
-    || !database.getMeasurementDefinition(scope.metric)?.enabled) return null;
-  const propertyId = database.getHouse(scope.houseId)?.propertyId;
-  const references = referenceContext(database, scope, settings);
-  if (!propertyId || !references) return null;
-  const changes = generationsFor(database, scope, references.ids);
-  const configurationDigest = createHash("sha256").update(JSON.stringify([
-    propertyId, references.ids, changes.map((change) => change?.generation ?? 0),
-  ])).digest("hex");
-  return {
-    propertyId, configurationDigest, baselineId: settings.baseline.id,
-    effectiveAt: effectiveTime(database, [settings.baseline.startedAt, references.approvedAt], changes),
+  const baseline = settings.baseline;
+  if (!baseline) return () => null;
+  const propertyId = database.getHouse(houseId)?.propertyId;
+  if (!propertyId) return () => null;
+  const enabledSensor = database.db.prepare("SELECT 1 FROM sensors WHERE id = ? AND house_id = ? AND enabled = 1");
+  const generation = adaptiveConfigurationLookup(database.db);
+  const metricEnabled = new Map<EpochStream["metric"], boolean>();
+  const trackingStart = database.db.prepare("SELECT value FROM metadata WHERE key = 'adaptive_evidence_observed_from'");
+  let trackedFrom: number | undefined;
+  return (stream: EpochStream): EpochConfiguration | null => {
+    if (!enabledSensor.get(stream.sensorId, houseId)) return null;
+    if (!metricEnabled.has(stream.metric)) {
+      metricEnabled.set(stream.metric, database.getMeasurementDefinition(stream.metric)?.enabled ?? false);
+    }
+    if (!metricEnabled.get(stream.metric)) return null;
+    const scope = { ...stream, houseId, dataMode };
+    const references = referenceContext(database, scope, settings);
+    if (!references) return null;
+    if (trackedFrom === undefined) {
+      const row = trackingStart.get() as { value: string } | undefined;
+      if (!row) throw new Error("Adaptive configuration tracking is unavailable");
+      trackedFrom = Date.parse(row.value);
+    }
+    const changes = generationsFor(generation, scope, references.ids);
+    const configurationDigest = createHash("sha256").update(JSON.stringify([
+      propertyId, references.ids, changes.map((change) => change?.generation ?? 0),
+    ])).digest("hex");
+    return {
+      propertyId, configurationDigest, baselineId: baseline.id,
+      effectiveAt: effectiveTime(trackedFrom, [baseline.startedAt, references.approvedAt], changes),
+    };
   };
 }
 
@@ -77,39 +92,52 @@ interface EpochRow {
   recorded_at: string;
 }
 
-function readEpoch(database: DatabaseInternals, scope: AdaptiveEvidenceScope, configuration: EpochConfiguration): AdaptiveEvidenceEpoch | null {
-  const row = database.db.prepare(`SELECT id, effective_at, recorded_at FROM adaptive_evidence_epochs
+function epochLookup(database: DatabaseInternals) {
+  const lookup = database.db.prepare(`SELECT id, effective_at, recorded_at FROM adaptive_evidence_epochs
     WHERE house_id = ? AND data_mode = ? AND sensor_id = ? AND metric = ? AND purpose = ?
-      AND baseline_id = ? AND configuration_digest = ?`)
-    .get(scope.houseId, scope.dataMode, scope.sensorId, scope.metric, scope.purpose,
+      AND baseline_id = ? AND configuration_digest = ?`);
+  return (scope: AdaptiveEvidenceScope, configuration: EpochConfiguration): AdaptiveEvidenceEpoch | null => {
+    const row = lookup.get(scope.houseId, scope.dataMode, scope.sensorId, scope.metric, scope.purpose,
       configuration.baselineId, configuration.configurationDigest) as EpochRow | undefined;
-  return row ? { ...scope, ...configuration, id: row.id, effectiveAt: row.effective_at, recordedAt: row.recorded_at } : null;
+    return row ? { ...scope, ...configuration, id: row.id, effectiveAt: row.effective_at, recordedAt: row.recorded_at } : null;
+  };
 }
 
 declare module "../core.js" {
   interface DatabaseInternals {
     readAdaptiveEvidenceEpoch(scope: AdaptiveEvidenceScope): AdaptiveEvidenceEpoch | null;
+    readAdaptiveEvidenceEpochs(scope: AdaptiveSettingsScope, streams: readonly EpochStream[]): Array<AdaptiveEvidenceEpoch | null>;
     ensureAdaptiveEvidenceEpoch(scope: AdaptiveEvidenceScope): AdaptiveEvidenceEpoch | null;
   }
 
   interface ClimateDatabaseCore {
     readAdaptiveEvidenceEpoch(scope: AdaptiveEvidenceScope): AdaptiveEvidenceEpoch | null;
+    readAdaptiveEvidenceEpochs(scope: AdaptiveSettingsScope, streams: readonly EpochStream[]): Array<AdaptiveEvidenceEpoch | null>;
     ensureAdaptiveEvidenceEpoch(scope: AdaptiveEvidenceScope): AdaptiveEvidenceEpoch | null;
   }
 }
 
 registerDatabaseMethods({
   readAdaptiveEvidenceEpoch(scope: AdaptiveEvidenceScope): AdaptiveEvidenceEpoch | null {
+    return this.readAdaptiveEvidenceEpochs(scope, [scope])[0]!;
+  },
+  readAdaptiveEvidenceEpochs({ houseId, dataMode }: AdaptiveSettingsScope, streams: readonly EpochStream[]): Array<AdaptiveEvidenceEpoch | null> {
+    if (streams.length === 0) return [];
     return this.transaction(() => {
-      const configuration = epochConfiguration(this, scope);
-      return configuration && readEpoch(this, scope, configuration);
+      const configurationFor = epochConfigurationLookup(this, { houseId, dataMode });
+      const readEpoch = epochLookup(this);
+      return streams.map(({ sensorId, metric, purpose }) => {
+        const stream = { sensorId, metric, purpose };
+        const configuration = configurationFor(stream);
+        return configuration && readEpoch({ ...stream, houseId, dataMode }, configuration);
+      });
     });
   },
   ensureAdaptiveEvidenceEpoch(scope: AdaptiveEvidenceScope): AdaptiveEvidenceEpoch | null {
     return this.immediateTransaction(() => {
-      const configuration = epochConfiguration(this, scope);
+      const configuration = epochConfigurationLookup(this, scope)(scope);
       if (!configuration) return null;
-      const prior = readEpoch(this, scope, configuration);
+      const prior = epochLookup(this)(scope, configuration);
       if (prior) return prior;
       const id = randomUUID();
       const recordedAt = new Date().toISOString();

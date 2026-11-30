@@ -338,6 +338,11 @@ actual overlap, qualified model counts, a cancellation probe and the measured
 resource gates. A local rehearsal verifies the harness and does not certify
 target Pi performance or the archive under real ingestion.
 
+Snapshot streams and findings pages resolve evidence epochs in one read
+transaction per batch. They reuse Home settings, enabled metric lookups and
+prepared statements while checking stream eligibility and comparison approval
+against the current configuration.
+
 Reuse the existing forecasters and reliability rules. Their six-hour forecast
 display gate is not a qualification gate for one-hour anomaly detection. Freeze
 selection policies before final holdout; test sensor reference comparisons

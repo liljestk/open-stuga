@@ -1,5 +1,5 @@
 import type {
-  AdaptiveEvidenceScope, AdaptiveMonitoringSettings, AdaptiveMonitoringState, AdaptiveStreamReason, AdaptiveStreamStatus,
+  AdaptiveEvidenceEpoch, AdaptiveEvidenceScope, AdaptiveMonitoringSettings, AdaptiveMonitoringState, AdaptiveStreamReason, AdaptiveStreamStatus,
 } from "@climate-twin/contracts";
 import type { ClimateDatabase } from "../../db.js";
 import { HOUR_MS } from "../forecast/models.js";
@@ -61,11 +61,13 @@ function comparisonProgress(database: ClimateDatabase, epochId: string, through:
     : { through: evaluated, coverage, state: "ready", reason: "current-evidence" };
 }
 
-function streamStatus(database: ClimateDatabase, scope: AdaptiveEvidenceScope, options: Options): AdaptiveStreamStatus {
+function streamStatus(database: ClimateDatabase, scope: AdaptiveEvidenceScope, options: Options & {
+  epoch: AdaptiveEvidenceEpoch | null;
+}): AdaptiveStreamStatus {
   const { sensorId, metric, purpose } = scope;
   const base = { sensorId, metric, purpose, epochId: null, coverage: null, evaluatedThrough: null };
   if (options.settings.mode === "off") return { ...base, state: "disabled", reason: "monitoring-off" };
-  const epoch = database.readAdaptiveEvidenceEpoch(scope);
+  const { epoch } = options;
   const progress = !epoch ? { through: null, coverage: null, state: "collecting", reason: "awaiting-evidence" } as const
     : purpose === "climate" ? climateProgress(database, epoch.id, options.through) : comparisonProgress(database, epoch.id, options.through);
   const evaluatedThrough = progress.through === null ? null : new Date(progress.through).toISOString();
@@ -84,6 +86,7 @@ export function adaptiveSnapshotStreams(database: ClimateDatabase, options: Opti
   const comparisons = referenceGroups.map(({ targetSensorId }): AdaptiveEvidenceScope => ({
     ...scope, sensorId: targetSensorId, metric: "temperature", purpose: "sensor-comparison",
   }));
-  return [...inventory, ...comparisons].filter(({ sensorId }) => options.visible(sensorId))
-    .map((stream) => streamStatus(database, stream, options));
+  const streams = [...inventory, ...comparisons].filter(({ sensorId }) => options.visible(sensorId));
+  const epochs = options.settings.mode === "off" ? [] : database.readAdaptiveEvidenceEpochs(scope, streams);
+  return streams.map((stream, index) => streamStatus(database, stream, { ...options, epoch: epochs[index] ?? null }));
 }
