@@ -6,6 +6,7 @@ import { detectProspectiveDeparture, initialDetectorState, type DetectorHour, ty
 import type { ResidualEvidence } from "./residual-policy.js";
 import { AdaptiveClimateContext, type ClimateContextGuard } from "./climate-context.js";
 import { recordAdaptiveEpisodeRevision } from "./episode-revisions.js";
+import { adaptiveStorageLimited } from "./storage-capacity.js";
 
 const CAPTURE_GRACE_MS = 2 * HOUR_MS;
 const MAX_DECISIONS_PER_PASS = 8;
@@ -62,19 +63,28 @@ export class AdaptiveClimateDetector {
       WHERE prediction.epoch_id = ? AND prediction.target_hour >= ? AND prediction.target_hour < ?`)
       .all(epoch.id, from, to) as unknown as DecisionRow[];
     const byHour = new Map(rows.map((row) => [row.target_hour, row]));
-    let through = from - HOUR_MS;
-    for (let hour = from; hour < to; hour += HOUR_MS) {
-      const row = byHour.get(hour);
-      if (row && (row.outcome === null || row.outcome > now) && now < hour + HOUR_MS + CAPTURE_GRACE_MS) break;
-      this.#recordHour(epoch, { hour, row, state, now });
-      through = hour;
-    }
+    const through = this.#advanceHours(epoch, { from, to, byHour, state, now });
     if (through >= from) {
       this.database.db.prepare(`INSERT INTO adaptive_climate_detector_state (epoch_id, through_hour, state_json)
         VALUES (?, ?, ?) ON CONFLICT (epoch_id) DO UPDATE SET through_hour = excluded.through_hour,
         state_json = excluded.state_json`).run(epoch.id, through, JSON.stringify(state));
     }
     return state;
+  }
+
+  #advanceHours(epoch: AdaptiveEvidenceEpoch, { from, to, byHour, state, now }: {
+    from: number; to: number; byHour: ReadonlyMap<number, DecisionRow>; state: DetectorState; now: number;
+  }): number {
+    let through = from - HOUR_MS;
+    for (let hour = from; hour < to; hour += HOUR_MS) {
+      const row = byHour.get(hour);
+      if (row && (row.outcome === null || row.outcome > now) && now < hour + HOUR_MS + CAPTURE_GRACE_MS) break;
+      const wasActive = state.departure.direction !== null;
+      this.#recordHour(epoch, { hour, row, state, now });
+      through = hour;
+      if (wasActive && state.departure.direction === null && adaptiveStorageLimited(this.database, epoch)) break;
+    }
+    return through;
   }
 
   #recordHour(epoch: AdaptiveEvidenceEpoch, { hour, row, state, now }: {

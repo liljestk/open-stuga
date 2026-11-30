@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import type {
-  AdaptiveSettingsChange, AdaptiveSettingsScope, AdaptiveShadowFinding, MeasurementDefinition, Sensor, UnitSystem,
+import {
+  ADAPTIVE_STORAGE_LIMIT_WARNING, type AdaptiveSettingsChange, type AdaptiveSettingsScope, type AdaptiveShadowFinding,
+  type MeasurementDefinition, type Sensor, type UnitSystem,
 } from "@climate-twin/contracts";
 import { adaptiveMonitoringApi } from "../../api/adaptive-monitoring";
 import { apiErrorStatus } from "../../api/support/request-error";
@@ -85,6 +86,8 @@ function ScopedAdaptiveHome({ scope, sensors, temperatureSensors, definitions, t
         </div>
         <button type="button" className="secondary-button" onClick={refresh} disabled={query.isFetching}>{t("adaptive.refresh")}</button>
       </div>
+      {snapshot.warnings.some(({ code }) => code === ADAPTIVE_STORAGE_LIMIT_WARNING)
+        && <p className="adaptive-message" role="status">{t("adaptive.storageLimit")}</p>}
       <AdaptiveLearningSettings settings={snapshot.settings} sensors={temperatureSensors} timeZone={timeZone}
         sensorName={sensorName} pending={change.isPending} stale={query.isFetching || apiErrorStatus(change.error) === 409}
         onChange={change.mutate} />

@@ -4,6 +4,7 @@ import type {
 import type { ClimateDatabase } from "../../db.js";
 import { HOUR_MS } from "../forecast/models.js";
 import { AdaptiveCollectionStore } from "./collection-store.js";
+import { adaptiveStreamAtArtifactLimit } from "./storage-capacity.js";
 
 export type WorkerAvailability = "paused" | "failed" | null;
 
@@ -11,6 +12,7 @@ interface Options {
   settings: AdaptiveMonitoringSettings;
   through: number;
   worker: WorkerAvailability;
+  homeStorageLimited: boolean;
   visible: (sensorId: string) => boolean;
 }
 
@@ -68,6 +70,9 @@ function streamStatus(database: ClimateDatabase, scope: AdaptiveEvidenceScope, o
     : purpose === "climate" ? climateProgress(database, epoch.id, options.through) : comparisonProgress(database, epoch.id, options.through);
   const evaluatedThrough = progress.through === null ? null : new Date(progress.through).toISOString();
   const detail = { ...base, epochId: epoch?.id ?? null, coverage: progress.coverage, evaluatedThrough };
+  if (options.homeStorageLimited || adaptiveStreamAtArtifactLimit(database, scope)) {
+    return { ...detail, state: "paused", reason: "storage-limit" };
+  }
   if (options.worker) return { ...detail, state: options.worker, reason: options.worker === "paused" ? "worker-paused" : "worker-failed" };
   return { ...detail, state: progress.state, reason: progress.reason };
 }

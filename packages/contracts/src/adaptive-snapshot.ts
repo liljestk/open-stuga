@@ -5,9 +5,10 @@ import type { DerivedAnalyticsEnvelope } from "./analytics-common.js";
 import { isOneOf } from "./literal-values.js";
 
 export const ADAPTIVE_MONITORING_STATES = ["disabled", "collecting", "ready", "stale", "paused", "failed"] as const;
+export const ADAPTIVE_STORAGE_LIMIT_WARNING = "adaptive-storage-limit";
 export const ADAPTIVE_STREAM_REASONS = [
   "monitoring-off", "awaiting-evidence", "calibration-pending", "current-evidence", "evidence-gap",
-  "qualification-rejected", "reference-placement-unavailable", "worker-paused", "worker-failed",
+  "qualification-rejected", "reference-placement-unavailable", "worker-paused", "worker-failed", "storage-limit",
 ] as const;
 export type AdaptiveMonitoringState = (typeof ADAPTIVE_MONITORING_STATES)[number];
 export type AdaptiveStreamReason = (typeof ADAPTIVE_STREAM_REASONS)[number];

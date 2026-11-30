@@ -107,6 +107,15 @@ retained hourly evidence are protected. A reopened finding continues from
 the last revision number. An exact review retry remains available to the
 original authorized reviewer.
 
+The 10,000-episode Home cap counts each retained epoch and direction once
+across climate and reference findings. The 128-artifact cap counts all model
+versions and epochs for the same sensor, metric, purpose, Home and data mode.
+At capacity the collector defers new detection and fitting for the affected
+scope, still permits recovery of active findings, and publishes a storage
+reason in the private diagnostics. Limits are checked again before commits
+that add artifacts or episodes. History maintenance still runs and can
+release capacity for later passes.
+
 Forecast input policy v2 excludes sealed captures outside the collection
 horizon and hours with a guard already recorded at forecast issue. The same
 fence applies at the original cutoff of a frozen forecast. The replay includes

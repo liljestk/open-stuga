@@ -3,6 +3,7 @@ import type { AdaptiveEvidenceScope } from "@climate-twin/contracts";
 import { AdaptiveCollectionWorker } from "../src/analytics/adaptive-monitoring/collection-worker.js";
 import { adaptiveQualificationWindow } from "../src/analytics/adaptive-monitoring/evidence.js";
 import { assessReferenceDay, pairTemperatures, qualifyReferencePairs } from "../src/analytics/adaptive-monitoring/reference-policy.js";
+import { ADAPTIVE_STREAM_ARTIFACT_LIMIT } from "../src/analytics/adaptive-monitoring/storage-capacity.js";
 import { HOUR_MS } from "../src/analytics/forecast/models.js";
 import { AnalyticsWorkLimiter } from "../src/analytics/work-limiter.js";
 import { ClimateDatabase } from "../src/db.js";
@@ -62,6 +63,8 @@ describe("Adaptive Home temperature reference comparison", () => {
     vi.setSystemTime(liveStart + 24 * HOUR_MS + 5_000);
     for (let pass = 0; pass < 3; pass++) await worker.runOnce();
     expect(readEpisodes()).toEqual([{ direction: "higher", state: "candidate" }]);
+    const artifactFixture = database.db.prepare("INSERT INTO adaptive_reference_artifacts VALUES (?, 'capacity-fixture', ?, ?, '', '{}')");
+    for (let index = 1; index < ADAPTIVE_STREAM_ARTIFACT_LIMIT; index++) artifactFixture.run(epoch.id, window.from + index, window.from + index);
     const disagreement = liveStart + 24 * HOUR_MS;
     append(disagreement, [23, 19.5, 26]);
     vi.setSystemTime(disagreement + HOUR_MS + 5_000);
@@ -74,12 +77,16 @@ describe("Adaptive Home temperature reference comparison", () => {
     for (let pass = 0; pass < 4; pass++) await worker.runOnce();
     expect(readEpisodes().at(-1)).toEqual({ direction: "higher", state: "resolved" });
     const prior = readEpisodes();
+    const assessments = () => database.db.prepare("SELECT max(target_hour) AS through FROM adaptive_reference_decisions WHERE epoch_id = ?").get(epoch.id);
+    const beforePause = assessments();
     await worker.runOnce();
     expect(readEpisodes()).toEqual(prior);
+    expect(assessments()).toEqual(beforePause);
+    database.db.prepare("DELETE FROM adaptive_reference_artifacts WHERE algorithm_version = 'capacity-fixture'").run();
     const lateHour = disagreement + 25 * HOUR_MS;
     append(lateHour, [23, 19.5, 20.5], lateHour + 4 * HOUR_MS);
     vi.setSystemTime(lateHour + 4 * HOUR_MS + 1_000);
-    await worker.runOnce();
+    for (let pass = 0; pass < 4; pass++) await worker.runOnce();
     expect(database.db.prepare("SELECT pair_offset, reason FROM adaptive_reference_decisions WHERE epoch_id = ? AND target_hour = ?")
       .get(epoch.id, lateHour)).toEqual({ pair_offset: null, reason: "missing-pair" });
     database.activateRealDataMode();

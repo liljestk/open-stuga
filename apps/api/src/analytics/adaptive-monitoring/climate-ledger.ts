@@ -10,6 +10,8 @@ import { ADAPTIVE_CAPTURE_HORIZON_MS, ADAPTIVE_HOUR_RETENTION_MS } from "./close
 import { evidenceByHour } from "./evidence.js";
 import { FROZEN_MODEL_LIFETIME_MS, type DetectorState } from "./prospective-departure.js";
 import { readAdaptiveWeather } from "./weather-evidence.js";
+import { hasActiveAdaptiveEpisode } from "./episode-revisions.js";
+import { adaptiveStorageLimited } from "./storage-capacity.js";
 
 interface ClimateLedgerEntry {
   target_hour: number;
@@ -42,10 +44,15 @@ export class AdaptiveClimateLedger {
       if (epoch.purpose !== "climate" || this.database.readAdaptiveEvidenceEpoch(epoch)?.id !== epoch.id) {
         return { predictions: 0, outcomes: 0 };
       }
+      const limited = adaptiveStorageLimited(this.database, epoch);
+      if (limited && !hasActiveAdaptiveEpisode(this.database, { epochId: epoch.id, purpose: epoch.purpose })) {
+        return { predictions: 0, outcomes: 0 };
+      }
       const now = Date.now();
       const outcomes = this.#score(epoch.id, now);
       const state = this.#detector.advance(epoch, now);
-      const predictions = this.#predict(epoch, now, state);
+      const predictions = state.departure.direction !== null || !adaptiveStorageLimited(this.database, epoch)
+        ? this.#predict(epoch, now, state) : 0;
       return { predictions, outcomes };
     });
   }

@@ -6,6 +6,7 @@ import { ADAPTIVE_HOUR_RETENTION_MS } from "./closed-hour.js";
 import { ADAPTIVE_CLIMATE_QUALIFICATION_VERSION, type ClimateQualificationResult, type QualificationInput } from "./climate-qualification.js";
 import { latestClosedQualificationWindow } from "./evidence.js";
 import { readAdaptiveWeather } from "./weather-evidence.js";
+import { adaptiveStorageLimited } from "./storage-capacity.js";
 
 interface StoredRow {
   algorithm_version: string;
@@ -68,7 +69,7 @@ export class AdaptiveClimateArtifacts {
 
   /** Each elapsed four-week cohort gets at most one report. A failed cohort can qualify on fresh evidence. */
   async evaluate(epoch: AdaptiveEvidenceEpoch, signal: AbortSignal): Promise<boolean> {
-    if (epoch.purpose !== "climate") return false;
+    if (epoch.purpose !== "climate" || adaptiveStorageLimited(this.database, epoch)) return false;
     const trustworthyFrom = Date.parse(epoch.effectiveAt);
     const now = Date.now();
     const window = latestClosedQualificationWindow(trustworthyFrom, now);
@@ -85,7 +86,7 @@ export class AdaptiveClimateArtifacts {
     }, signal);
     signal.throwIfAborted();
     return this.database.transaction(() => {
-      if (this.database.readAdaptiveEvidenceEpoch(epoch)?.id !== epoch.id
+      if (this.database.readAdaptiveEvidenceEpoch(epoch)?.id !== epoch.id || adaptiveStorageLimited(this.database, epoch)
         || this.#digest(epoch, { to: window.to, ...this.#evidence(epoch, window) }) !== digest) return false;
       const basis = evidence.outdoor?.length ? "sqlite-sealed-indoor-and-weather" : "sqlite-sealed-indoor";
       return this.database.db.prepare(`INSERT INTO adaptive_climate_artifacts

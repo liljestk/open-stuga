@@ -73,7 +73,7 @@ export type {
   AdaptiveFindingState, AdaptiveFindingRevision, AdaptiveShadowFinding, AdaptiveFindingsPage, AdaptiveFindingDetail,
   AdaptiveFindingReview, AdaptiveFindingReviewWrite, AdaptiveReviewDisposition,
 } from "./adaptive-findings.js";
-export { ADAPTIVE_MONITORING_STATES, ADAPTIVE_STREAM_REASONS, isAdaptiveHomeSnapshot } from "./adaptive-snapshot.js";
+export { ADAPTIVE_MONITORING_STATES, ADAPTIVE_STORAGE_LIMIT_WARNING, ADAPTIVE_STREAM_REASONS, isAdaptiveHomeSnapshot } from "./adaptive-snapshot.js";
 export type { AdaptiveHomeSnapshot, AdaptiveStreamStatus, AdaptiveMonitoringState, AdaptiveStreamReason } from "./adaptive-snapshot.js";
 export type { AdaptiveEvidenceRange, AdaptiveFindingEvidenceHour, AdaptiveFindingEvidencePage } from "./adaptive-finding-evidence.js";
 

@@ -4,6 +4,7 @@ import { AdaptiveClimateDetector } from "../src/analytics/adaptive-monitoring/cl
 import { AdaptiveClimateLedger } from "../src/analytics/adaptive-monitoring/climate-ledger.js";
 import { CausalClimatePredictor } from "../src/analytics/adaptive-monitoring/climate-prediction.js";
 import { detectProspectiveDeparture, initialDetectorState } from "../src/analytics/adaptive-monitoring/prospective-departure.js";
+import { ADAPTIVE_STREAM_ARTIFACT_LIMIT } from "../src/analytics/adaptive-monitoring/storage-capacity.js";
 import { HOUR_MS, hourStart } from "../src/analytics/forecast/models.js";
 import { ClimateDatabase } from "../src/db.js";
 
@@ -30,7 +31,7 @@ describe("Adaptive Home shadow climate departures", () => {
   });
   afterEach(() => database.close());
 
-  function recordOutcome(index: number, observed: number | null, frozenAt: number | null = null) {
+  function sealOutcome(index: number, observed: number | null, frozenAt: number | null) {
     const hour = start + index * HOUR_MS;
     const issuedAt = hour - 10_000;
     const decidedAt = hour + HOUR_MS + 1_000;
@@ -40,6 +41,11 @@ describe("Adaptive Home shadow climate departures", () => {
     database.db.prepare(`INSERT INTO adaptive_climate_outcomes
       (epoch_id, target_hour, scored_at, observed_at, observed, gap_reason) VALUES (?, ?, ?, ?, ?, ?)`)
       .run(epoch.id, hour, decidedAt, decidedAt, observed, observed === null ? "missing" : null);
+    return decidedAt;
+  }
+
+  function recordOutcome(index: number, observed: number | null, frozenAt: number | null = null) {
+    const decidedAt = sealOutcome(index, observed, frozenAt);
     const detector = new AdaptiveClimateDetector(database);
     return database.transaction(() => detector.advance(epoch, decidedAt));
   }
@@ -47,6 +53,27 @@ describe("Adaptive Home shadow climate departures", () => {
   function episodeStates() {
     return database.db.prepare("SELECT state FROM adaptive_climate_episode_revisions ORDER BY revision").all().map((row) => row.state);
   }
+
+  it("continues recovery for an active episode while a full stream pauses new forecasting", () => {
+    for (let index = 0; index <= 120; index++) recordOutcome(index, 20);
+    const freeze = recordOutcome(121, 23).frozen!.issuedAt;
+    recordOutcome(122, 23);
+    const artifact = database.db.prepare("INSERT INTO adaptive_climate_artifacts VALUES (?, 'capacity-fixture', ?, ?, '', '{}')");
+    for (let index = 1; index < ADAPTIVE_STREAM_ARTIFACT_LIMIT; index++) artifact.run(epoch.id, start - index, start - index);
+    for (let index = 123; index <= 126; index++) sealOutcome(index, 20, freeze);
+    const now = start + 127 * HOUR_MS + 1_000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    try {
+      const ledger = new AdaptiveClimateLedger(database, new AdaptiveClimateArtifacts(database));
+      expect(ledger.advance(epoch)).toEqual({ predictions: 0, outcomes: 0 });
+      expect(episodeStates()).toEqual(["candidate", "resolved"]);
+      expect(database.db.prepare("SELECT through_hour FROM adaptive_climate_detector_state WHERE epoch_id = ?").get(epoch.id))
+        .toEqual({ through_hour: start + 125 * HOUR_MS });
+      expect(ledger.advance(epoch)).toEqual({ predictions: 0, outcomes: 0 });
+    } finally {
+      clock.mockRestore();
+    }
+  });
 
   it("freezes the first breach, persists candidate and stale revisions, and requires three consecutive recovery hours", () => {
     for (let index = 0; index <= 120; index++) recordOutcome(index, 20);

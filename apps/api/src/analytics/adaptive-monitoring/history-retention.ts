@@ -2,7 +2,7 @@ import type { AdaptiveEvidencePurpose, AdaptiveFindingState, AdaptiveMetric, Dat
 import type { ClimateDatabase } from "../../db.js";
 import { ClimateDataValidationError } from "../../db/support/validation-errors.js";
 import { HOUR_MS } from "../forecast/models.js";
-import { adaptiveEpisodeTable } from "./episode-revisions.js";
+import { hasActiveAdaptiveEpisode } from "./episode-revisions.js";
 
 const DAY_MS = 24 * HOUR_MS;
 const HISTORY_RETENTION_MS = 365 * DAY_MS;
@@ -92,12 +92,6 @@ function currentEpoch(database: ClimateDatabase, epochId: string, purpose: Adapt
 function retireArtifacts(database: ClimateDatabase, lane: ArtifactLane, day: number): void {
   const rows = scan<ArtifactRow>(database, lane, day, "epoch_id, algorithm_version, evaluated_through");
   if (!rows) return;
-  const episodes = adaptiveEpisodeTable(lane.purpose);
-  const active = database.db.prepare(`SELECT 1 FROM ${episodes} episode WHERE episode.epoch_id = ?
-    AND episode.state IN ('candidate', 'stale') AND episode.revision = (
-      SELECT max(latest.revision) FROM ${episodes} latest WHERE latest.epoch_id = episode.epoch_id
-        AND latest.direction = episode.direction
-    ) LIMIT 1`);
   const climate = database.db.prepare(`SELECT 1 FROM adaptive_climate_predictions
     WHERE epoch_id = ? AND artifact_version = ? AND artifact_cutoff = ? LIMIT 1`);
   const reference = database.db.prepare("SELECT 1 FROM adaptive_reference_decisions WHERE epoch_id = ? LIMIT 1");
@@ -105,7 +99,7 @@ function retireArtifacts(database: ClimateDatabase, lane: ArtifactLane, day: num
     WHERE epoch_id = ? AND algorithm_version = ? AND evaluated_through > ? LIMIT 1`);
   const remove = database.db.prepare(`DELETE FROM ${lane.table} WHERE rowid = ?`);
   for (const row of rows.slice(0, SCAN_BATCH)) {
-    if (active.get(row.epoch_id)) continue;
+    if (hasActiveAdaptiveEpisode(database, { epochId: row.epoch_id, purpose: lane.purpose })) continue;
     const key = [row.epoch_id, row.algorithm_version, row.evaluated_through] as const;
     const referenced = lane.purpose === "climate" ? climate.get(...key) : reference.get(row.epoch_id);
     if (referenced || (!replacement.get(...key) && currentEpoch(database, row.epoch_id, lane.purpose))) continue;

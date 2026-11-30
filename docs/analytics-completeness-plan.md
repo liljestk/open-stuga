@@ -307,7 +307,12 @@ superseded artifacts after 365 days. It protects active and stale findings,
 models in use, and artifacts linked from retained hourly evidence. Retired
 findings leave the diagnostics list and old deep links can return to current
 findings. Stable revision sequences and private review links survive
-retirement. Per-Home episode and per-stream artifact caps remain open.
+retirement. Storage caps now limit each Home to 10,000 retained episodes and
+each stream to 128 model artifacts across versions and epochs in the active
+data mode. At the limit, new fitting and detection pause for the affected
+scope while existing findings can still resolve and be reviewed. Retirement
+frees capacity for work to resume. The snapshot reports the affected streams
+and preserves their last known evidence coverage.
 The combined snapshot reports visible stream readiness and scope-wide counts,
 with separate snapshot-bound cursors for streams and findings. Finding detail
 pages the retained observations or reference offsets, their calibrated ranges,

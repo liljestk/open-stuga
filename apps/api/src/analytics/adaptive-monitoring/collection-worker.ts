@@ -15,6 +15,7 @@ import { AdaptiveClimateLedger } from "./climate-ledger.js";
 import { AdaptiveReferenceDetector } from "./reference-detector.js";
 import { backfillAdaptiveReviewEvidence, hasPendingAdaptiveReviewEvidence } from "./review-evidence-retention.js";
 import { hasDueAdaptiveRetirement, retireAdaptiveHistory } from "./history-retention.js";
+import { AdaptiveStorageCapacityError } from "./storage-capacity.js";
 
 const BETWEEN_PASSES_MS = 60_000;
 const DEADLINE_MS = 30_000;
@@ -193,8 +194,8 @@ export class AdaptiveCollectionWorker {
       try {
         await this.#collectStream(scope, signal);
       } catch (error) {
-        if (!scopeWasRevoked(error)) throw error;
-        this.#progress.scopeChanges += 1;
+        if (scopeWasRevoked(error)) this.#progress.scopeChanges += 1;
+        else if (!(error instanceof AdaptiveStorageCapacityError)) throw error;
       }
       this.#store.checkpointStream(scope);
       await yieldToEventLoop();

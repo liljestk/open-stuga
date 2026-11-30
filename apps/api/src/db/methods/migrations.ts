@@ -15,6 +15,7 @@ import { migrateAdaptiveContext } from "../migrations/adaptive-context-schema.js
 import { adaptiveReferenceDetectorSchema } from "../migrations/adaptive-reference-detector-schema.js";
 import { migrateAdaptiveFindingsReview } from "../migrations/adaptive-findings-review-schema.js";
 import { adaptiveRetentionSchema } from "../migrations/adaptive-retention-schema.js";
+import { migrateAdaptiveStorageIndex } from "../migrations/adaptive-storage-index.js";
 
 declare module "../core.js" {
   interface DatabaseInternals {
@@ -134,6 +135,7 @@ registerDatabaseMethods({
         this.db.exec(adaptiveReferenceDetectorSchema);
         migrateAdaptiveFindingsReview(this.db);
         this.db.exec(adaptiveRetentionSchema);
+        migrateAdaptiveStorageIndex(this.db);
       });
     },
   /**

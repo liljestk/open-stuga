@@ -25,6 +25,8 @@ export const fiAdaptiveHome = {
   "adaptive.reason.reference-placement-unavailable": "Vertailuanturin sijoitus on hyväksyttävä",
   "adaptive.reason.worker-paused": "Arviointi on keskeytetty",
   "adaptive.reason.worker-failed": "Arviointi epäonnistui",
+  "adaptive.reason.storage-limit": "Tallennusraja saavutettu",
+  "adaptive.storageLimit": "Uusi arviointi on keskeytetty siltä osin kuin tallennusraja on saavutettu. Voit edelleen tarkastella tallennettuja havaintoja.",
   "adaptive.coverage": "Aineiston kattavuus {percent}",
   "adaptive.findings": "Havainnot",
   "adaptive.noFindings": "Yllä kuvatulla seuranta-alueella ei ole kirjattuja havaintoja.",

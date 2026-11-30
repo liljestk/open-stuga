@@ -6,7 +6,8 @@ import { HOUR_MS, hourStart } from "../forecast/models.js";
 import { AdaptiveClimateContext } from "./climate-context.js";
 import { ADAPTIVE_CAPTURE_HORIZON_MS, ADAPTIVE_HOUR_RETENTION_MS } from "./closed-hour.js";
 import { latestClosedQualificationWindow, evidenceByHour } from "./evidence.js";
-import { recordAdaptiveEpisodeRevision } from "./episode-revisions.js";
+import { hasActiveAdaptiveEpisode, recordAdaptiveEpisodeRevision } from "./episode-revisions.js";
+import { adaptiveStorageLimited } from "./storage-capacity.js";
 import {
   assessReferenceDay, peersAgree, qualifyReferencePairs, referencePairFromEvidence, REFERENCE_COMPARISON_VERSION,
   REFERENCE_DAY_HOURS, REFERENCE_PAIR_WAIT_MS,
@@ -72,7 +73,7 @@ export class AdaptiveReferenceDetector {
     const result: RecordResult = { references, ...qualifyReferencePairs(pairs, window.from) };
     const inputDigest = createHash("sha256").update(JSON.stringify([epoch.id, references, window, pairs])).digest("hex");
     return this.database.transaction(() => {
-      if (this.database.readAdaptiveEvidenceEpoch(epoch)?.id !== epoch.id) return false;
+      if (this.database.readAdaptiveEvidenceEpoch(epoch)?.id !== epoch.id || adaptiveStorageLimited(this.database, epoch)) return false;
       return this.database.db.prepare(`INSERT INTO adaptive_reference_artifacts
         (epoch_id, algorithm_version, evaluated_through, recorded_at, input_digest, result_json)
         VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (epoch_id, algorithm_version, evaluated_through) DO NOTHING`)
@@ -86,13 +87,15 @@ export class AdaptiveReferenceDetector {
     signal.throwIfAborted();
     const members = this.#members(scope);
     if (!members) return false;
+    const limited = adaptiveStorageLimited(this.database, members.epoch);
+    if (limited && !hasActiveAdaptiveEpisode(this.database, { epochId: members.epoch.id, purpose: members.epoch.purpose })) return false;
     const artifact = this.#artifact(members.epoch.id);
     const now = Date.now();
     if (artifact?.result.calibration) {
       this.database.transaction(() => this.#assess(members, artifact, now));
       return false;
     }
-    if (!allowQualification) return false;
+    if (!allowQualification || limited) return false;
     const window = latestClosedQualificationWindow(Date.parse(members.epoch.effectiveAt), now);
     if (!window || window.from < now - ADAPTIVE_HOUR_RETENTION_MS || (artifact && artifact.cutoff >= window.to)) return false;
     return this.#qualify(members, window, signal);
@@ -109,13 +112,20 @@ export class AdaptiveReferenceDetector {
     const to = Math.min(hourStart(now), from + MAX_ASSESSMENTS_PER_PASS * HOUR_MS);
     if (from >= to) return;
     const series = this.#series(members, { from, to });
-    let previous = before;
+    let previous = before ?? this.#lastActiveEpisode(epoch.id);
     for (let hour = from; hour < to; hour += HOUR_MS) {
       const pair = referencePairFromEvidence(series.map((member) => member.get(hour)),
         hour, Math.min(now, hour + HOUR_MS + REFERENCE_PAIR_WAIT_MS));
       if (!pair && now < hour + HOUR_MS + REFERENCE_PAIR_WAIT_MS) break;
       previous = this.#record(epoch, { hour, now, pair, calibration, previous });
+      if (previous.state === "resolved" && adaptiveStorageLimited(this.database, epoch)) break;
     }
+  }
+
+  #lastActiveEpisode(epochId: string): Decision | undefined {
+    const row = this.database.db.prepare(`SELECT target_hour, state, direction FROM adaptive_reference_episode_revisions
+      WHERE epoch_id = ? ORDER BY recorded_at DESC, revision DESC LIMIT 1`).get(epochId) as Decision | undefined;
+    return row?.state === "candidate" || row?.state === "stale" ? row : undefined;
   }
 
   #record(epoch: AdaptiveEvidenceEpoch, { hour, now, pair, calibration, previous }: {

@@ -25,6 +25,8 @@ export const svAdaptiveHome = {
   "adaptive.reason.reference-placement-unavailable": "Referensplaceringen behöver godkännas",
   "adaptive.reason.worker-paused": "Utvärderingen är pausad",
   "adaptive.reason.worker-failed": "Utvärderingen misslyckades",
+  "adaptive.reason.storage-limit": "Lagringsgränsen har nåtts",
+  "adaptive.storageLimit": "Ny utvärdering är pausad där lagringsgränsen har nåtts. Du kan fortfarande granska sparade fynd.",
   "adaptive.coverage": "Underlagets täckning {percent}",
   "adaptive.findings": "Fynd",
   "adaptive.noFindings": "Inga registrerade fynd inom övervakningens täckning ovan.",

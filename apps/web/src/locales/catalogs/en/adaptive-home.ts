@@ -25,6 +25,8 @@ export const enAdaptiveHome = {
   "adaptive.reason.reference-placement-unavailable": "Reference placement needs approval",
   "adaptive.reason.worker-paused": "Evaluation is paused",
   "adaptive.reason.worker-failed": "Evaluation failed",
+  "adaptive.reason.storage-limit": "Storage limit reached",
+  "adaptive.storageLimit": "New evaluation is paused where the storage limit was reached. You can still review saved findings.",
   "adaptive.coverage": "{percent} evidence coverage",
   "adaptive.findings": "Findings",
   "adaptive.noFindings": "No findings recorded within the monitoring coverage shown above.",
