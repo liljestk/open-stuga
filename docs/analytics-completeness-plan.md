@@ -137,8 +137,10 @@ still return the latest source record's metadata.
 Prepared archive Analytics rollups also use canonical observations for display
 and summaries. Ordered counters and time-weighted means reuse current
 canonical states and read pending days, partial buckets and the open tail
-from canonical observations. Ordered quality exclusion counts still read
-canonical observations. Prepared mergeable Analytics reads use certified
+from canonical observations. Ordered quality exclusion counts use certified
+daily aggregates for complete UTC days and read source observations for gaps
+and partial days. Compatibility counts use canonical observations and
+verified counts stay scoped to the requested mode. Prepared mergeable Analytics reads use certified
 continuous aggregates for complete UTC days and canonical rows for gaps and
 partial days. Maintenance reconciles colliding keys for each day before
 forcing its refresh. Inserts, corrections, deletion, and archive replacement

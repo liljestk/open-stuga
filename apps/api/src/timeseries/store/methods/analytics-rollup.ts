@@ -250,7 +250,7 @@ async function executeOrderedRollup(
     orderedSeconds,
     query,
   );
-  const result = await store.__query<MeasurementAnalyticsRow>(orderedAnalyticsSql(store.schema, source), [
+  const values = [
     requestRows(series, summary),
     query.from,
     query.to,
@@ -259,7 +259,17 @@ async function executeOrderedRollup(
     query.excludeSynthetic === true,
     dataMode ?? mask,
     orderedSeconds,
-  ], query).catch(async (error: unknown) => {
+  ];
+  const read = (certifiedCounts: boolean) => store.__query<MeasurementAnalyticsRow>(
+    orderedAnalyticsSql(store.schema, source, { certifiedCounts }), values, query,
+  );
+  const countsScope = source === "cached" ? undefined : dataMode === undefined ? "canonical" : "verified";
+  const certifiedCounts = countsScope !== undefined && Date.parse(query.to) - Date.parse(query.from) >= 86_400_000
+    && await freshnessReady(store, query, { scope: countsScope, aggregate: measurementAnalyticsAggregateName("1d", countsScope) });
+  const result = await (certifiedCounts ? read(true).catch((error: unknown) => {
+    if (postgresErrorCode(error) !== "42P01") throw error;
+    return read(false);
+  }) : read(false)).catch(async (error: unknown) => {
     // Without the read's plan, prepare the variants anyway so a read that
     // keeps failing still lets the worker materialize them.
     if (source !== "verified" && !query.signal?.aborted) await enqueue(series).catch(() => undefined);

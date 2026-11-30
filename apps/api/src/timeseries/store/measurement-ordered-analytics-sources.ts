@@ -1,4 +1,5 @@
 import { measurementAnalyticsAggregateName, qualifiedName } from "../schema.js";
+import { certifiedDayWindowsSql, type MaterializedMeasurementScope } from "./measurement-aggregate-freshness.js";
 import { measurementSeriesBoundsSql } from "./measurement-series-bounds-sql.js";
 import { CANONICAL_ORDERED_ROLLUP_VERSION, MEASUREMENT_ORDERED_ROLLUP_VERSION } from "./methods/measurement-ordered-rollups.js";
 
@@ -283,10 +284,52 @@ function cachedOrderedCounts(schema: string): string {
 
 export type OrderedAnalyticsSource = "cached" | "canonical-cached" | "canonical" | "verified";
 
+const excludedQualityFilter = `sample.quality IN ('good', 'estimated', 'stale')
+        AND NOT (sample.quality = ANY($4::TEXT[]))
+        AND (NOT $6::BOOLEAN OR sample.source NOT IN ('mock', 'replay'))`;
+
+function certifiedOrderedCounts(schema: string, { scope, measurements, modeFilter }: {
+  scope: MaterializedMeasurementScope;
+  measurements: string;
+  modeFilter: string;
+}): string {
+  const windows = certifiedDayWindowsSql(schema, { scope, from: "$2::TIMESTAMPTZ", until: "$3::TIMESTAMPTZ" });
+  const aggregate = qualifiedName(schema, measurementAnalyticsAggregateName("1d", scope));
+  // Count the excluded rows directly. Included ordered states collapse
+  // simultaneous samples from different sources, so subtraction would overcount.
+  return `${windows}, excluded_counts AS MATERIALIZED (
+      SELECT requested.sensor_id, requested.metric, sum(cached.sample_count)::BIGINT AS sample_count
+      FROM fresh_days day CROSS JOIN requested_series requested
+      CROSS JOIN LATERAL (
+        SELECT sum(sample.sample_count) AS sample_count
+        FROM ${aggregate} sample
+        WHERE sample.sensor_id = requested.sensor_id AND sample.metric = requested.metric
+          AND sample.bucket_start = day.start_at
+          AND sample.bucket_start >= $2::TIMESTAMPTZ AND sample.bucket_start < $3::TIMESTAMPTZ
+          AND ${excludedQualityFilter} ${modeFilter}
+      ) cached
+      GROUP BY requested.sensor_id, requested.metric
+      UNION ALL
+      SELECT requested.sensor_id, requested.metric, sum(uncached.sample_count)::BIGINT
+      FROM raw_ranges boundary CROSS JOIN requested_series requested
+      CROSS JOIN LATERAL (
+        SELECT count(*) AS sample_count
+        FROM ${measurements} sample
+        WHERE sample.sensor_id = requested.sensor_id AND sample.metric = requested.metric
+          AND sample.observed_at >= boundary.raw_from AND sample.observed_at < boundary.raw_to
+          AND sample.observed_at >= $2::TIMESTAMPTZ AND sample.observed_at < $3::TIMESTAMPTZ
+          AND ${excludedQualityFilter} ${modeFilter}
+      ) uncached
+      WHERE boundary.raw_from < boundary.raw_to
+      GROUP BY requested.sensor_id, requested.metric
+    )`;
+}
+
 /** Prepared compatibility reads combine certified states with canonical raw samples. */
-export function orderedAnalyticsSources(schema: string, { source, measurements }: {
+export function orderedAnalyticsSources(schema: string, { source, measurements, certifiedCounts }: {
   source: OrderedAnalyticsSource;
   measurements: string;
+  certifiedCounts: boolean;
 }) {
   if (source === "cached") {
     return {
@@ -300,13 +343,14 @@ export function orderedAnalyticsSources(schema: string, { source, measurements }
     };
   }
   const modeFilter = source === "verified" ? "AND sample.data_mode = $7::TEXT" : "AND $7::SMALLINT > 0";
-  const counts = `excluded_counts AS (
+  const counts = certifiedCounts
+    ? certifiedOrderedCounts(schema, { scope: source === "verified" ? "verified" : "canonical", measurements, modeFilter })
+    : `excluded_counts AS (
       SELECT sample.sensor_id, sample.metric, count(*)::BIGINT AS sample_count
       FROM requested_series requested
       JOIN ${measurements} sample USING (sensor_id, metric)
       WHERE sample.observed_at >= $2::TIMESTAMPTZ AND sample.observed_at < $3::TIMESTAMPTZ
-        AND sample.quality IN ('good', 'estimated', 'stale') AND NOT (sample.quality = ANY($4::TEXT[]))
-        AND (NOT $6::BOOLEAN OR sample.source NOT IN ('mock', 'replay'))
+        AND ${excludedQualityFilter}
         ${modeFilter}
       GROUP BY sample.sensor_id, sample.metric
     )`;

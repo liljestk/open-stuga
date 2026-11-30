@@ -2,18 +2,19 @@ import { PGlite } from "@electric-sql/pglite";
 import { expect, it } from "vitest";
 import { buildBaseSchemaSql, buildMeasurementAnalyticsAggregateSql, MEASUREMENT_ANALYTICS_BUCKETS, type MeasurementAnalyticsBaseBucket } from "../src/timeseries/schema.js";
 import { createCanonicalCollisionsSql, reconcileCanonicalCollisionsSql } from "../src/timeseries/store/canonical-aggregate-collisions.js";
-import { measurementAggregateFreshnessSql } from "../src/timeseries/store/measurement-aggregate-freshness.js";
+import { measurementAggregateFreshnessSql, type MaterializedMeasurementScope } from "../src/timeseries/store/measurement-aggregate-freshness.js";
 import { FakePool, queryResult, storeFor } from "./timeseries-store-test-support.js";
 
-function materializeCanonicalFixtureSql(base: MeasurementAnalyticsBaseBucket): string {
+function materializeFixtureSql(base: MeasurementAnalyticsBaseBucket, scope: MaterializedMeasurementScope = "canonical"): string {
   const width = MEASUREMENT_ANALYTICS_BUCKETS[base].interval;
-  return buildMeasurementAnalyticsAggregateSql("telemetry", base, "canonical")
+  const observed = scope === "canonical" ? "sample.observed_at" : "observed_at";
+  return buildMeasurementAnalyticsAggregateSql("telemetry", base, scope)
     .replace("WITH (timescaledb.continuous, timescaledb.materialized_only = true)", "")
     .replace("WITH NO DATA", "")
-    .replaceAll(`time_bucket(INTERVAL '${width}', sample.observed_at)`,
-      `date_bin(INTERVAL '${width}', sample.observed_at, TIMESTAMPTZ '1970-01-01T00:00:00Z')`)
-    .replace("first(value, sample.observed_at)", "(array_agg(value ORDER BY sample.observed_at))[1]")
-    .replace("last(value, sample.observed_at)", "(array_agg(value ORDER BY sample.observed_at DESC))[1]");
+    .replaceAll(`time_bucket(INTERVAL '${width}', ${observed})`,
+      `date_bin(INTERVAL '${width}', ${observed}, TIMESTAMPTZ '1970-01-01T00:00:00Z')`)
+    .replace(`first(value, ${observed})`, `(array_agg(value ORDER BY ${observed}))[1]`)
+    .replace(`last(value, ${observed})`, `(array_agg(value ORDER BY ${observed} DESC))[1]`);
 }
 
 it("reads certified canonical buckets with raw gaps and falls back after an unclassified write", async () => {
@@ -54,7 +55,7 @@ it("reads certified canonical buckets with raw gaps and falls back after an uncl
       "SELECT count(*)::INT AS count FROM telemetry.measurement_analytics_collisions")).rows[0]?.count;
     expect(await collisionCount()).toBe(2);
     // Materialize the same grouped rows using PostgreSQL's bucket and ordered aggregates.
-    for (const base of ["1m", "5m", "1h"] as const) await db.exec(materializeCanonicalFixtureSql(base));
+    for (const base of ["1m", "5m", "1h"] as const) await db.exec(materializeFixtureSql(base));
     await db.exec(measurementAggregateFreshnessSql("telemetry", "canonical"));
     await db.exec(`INSERT INTO telemetry.canonical_measurement_aggregate_days (day_start, archive_generation, delete_epoch)
       SELECT '2026-09-01', archive.generation, epoch.revision FROM telemetry.stugu_archive_generation archive
@@ -118,7 +119,7 @@ it("merges certified thermal weights and fixed buckets across a UTC day and a da
     expect(rawEdge.map(({ average }) => average)).toEqual([16, 27]);
     await db.exec(createCanonicalCollisionsSql("telemetry"));
     await db.query(reconcileCanonicalCollisionsSql("telemetry"), [dayStart, nextDay]);
-    for (const base of ["5m", "1d"] as const) await db.exec(materializeCanonicalFixtureSql(base));
+    for (const base of ["5m", "1d"] as const) await db.exec(materializeFixtureSql(base));
     await db.exec(measurementAggregateFreshnessSql("telemetry", "canonical"));
     await db.exec(`INSERT INTO telemetry.canonical_measurement_aggregate_days (day_start, archive_generation, delete_epoch)
       SELECT '2026-10-25', archive.generation, epoch.revision FROM telemetry.stugu_archive_generation archive
@@ -134,6 +135,73 @@ it("merges certified thermal weights and fixed buckets across a UTC day and a da
       WHERE sensor_id='room' AND metric='temperature' AND observed_at='2026-10-25T00:02Z' AND data_mode='live'`);
     expect((await store.thermalMeasurementHistory(thermal))[2]?.value).toBe(22);
     expect(await store.measurementBuckets(fixed)).toMatchObject([{ bucketStart: dayStart, sampleCount: 6, average: 52.5 }]);
+  } finally {
+    await db.close();
+  }
+}, 30_000);
+
+it("counts ordered quality exclusions on certified days and raw gaps for each archive scope", async () => {
+  const db = new PGlite();
+  try {
+    for (const sql of buildBaseSchemaSql("telemetry")) await db.exec(sql);
+    await db.exec(`ALTER TABLE telemetry.measurement_samples DROP CONSTRAINT measurement_samples_pkey,
+      ADD UNIQUE NULLS NOT DISTINCT (sensor_id, metric, observed_at, source, data_mode);
+      INSERT INTO telemetry.measurement_samples
+        (sensor_id, metric, observed_at, source, quality, canonical_unit, value, data_mode)
+      SELECT 'meter', 'power', observed_at::TIMESTAMPTZ, source, quality, 'W', 500, mode
+      FROM (VALUES
+        ('2026-09-01T23:59Z','api','stale','live'),
+        ('2026-09-02T00:00Z','api','good','live'),
+        ('2026-09-02T00:00Z','alternate','good','live'),
+        ('2026-09-02T00:01Z','api','stale','live'),
+        ('2026-09-02T00:01Z','api','good',NULL),
+        ('2026-09-02T00:01Z','alternate','stale','live'),
+        ('2026-09-02T00:02Z','api','estimated','live'),
+        ('2026-09-02T00:02Z','mock','stale','demo'),
+        ('2026-09-02T00:02Z','other','stale',NULL),
+        ('2026-09-03T00:01Z','api','stale','live'),
+        ('2026-09-04T00:01Z','api','good','live'),
+        ('2026-09-04T00:01Z','api','stale',NULL),
+        ('2026-09-04T23:59Z','replay','stale','demo'),
+        ('2026-09-05T00:00Z','api','stale','live')
+      ) fixture(observed_at, source, quality, mode);`);
+    const pool = new FakePool(async ({ text, values }) => queryResult((await db.query(text, values)).rows));
+    const store = storeFor(pool);
+    const ordered = { sensorId: "meter", metric: "power", aggregation: "time_weighted_mean" } as const;
+    const input = { series: [ordered], from: "2026-09-01T23:58:00Z", to: "2026-09-05T00:00:00Z",
+      resolution: "1h", qualities: ["good"], excludeSynthetic: true, summary: { resolution: "15m", series: [ordered] } } as const;
+    const cases = [
+      [input, 6],
+      [{ ...input, excludeSynthetic: false }, 8],
+      [{ ...input, dataMode: "live" as const }, 5],
+      [{ ...input, dataMode: "demo" as const, excludeSynthetic: false }, 2],
+    ] as const;
+    const raw = await Promise.all(cases.map(([query]) => store.measurementAnalyticsRollup(query)));
+    expect(raw.map((result) => result.series[0]?.excludedSampleCount)).toEqual(cases.map(([, count]) => count));
+    expect(raw[0]?.series[0]?.sampleCount).toBe(2);
+
+    await db.exec(createCanonicalCollisionsSql("telemetry"));
+    await db.query(reconcileCanonicalCollisionsSql("telemetry"), [input.from, input.to]);
+    for (const scope of ["canonical", "verified"] as const) {
+      await db.exec(materializeFixtureSql("1d", scope));
+      await db.exec(measurementAggregateFreshnessSql("telemetry", scope));
+      await db.exec(`INSERT INTO telemetry.${scope}_measurement_aggregate_days (day_start, archive_generation, delete_epoch)
+        SELECT day_start, archive.generation, epoch.revision FROM telemetry.stugu_archive_generation archive
+        CROSS JOIN telemetry.${scope}_measurement_aggregate_epoch epoch
+        CROSS JOIN (VALUES ('2026-09-02'::DATE), ('2026-09-04'::DATE)) day(day_start);`);
+    }
+    for (const [index, [query]] of cases.entries()) {
+      const before = pool.queries.length;
+      expect(await store.measurementAnalyticsRollup(query)).toEqual(raw[index]);
+      const readings = pool.queries.slice(before).filter(({ text }) => text.includes("series_counts AS"));
+      expect(readings).toHaveLength(1);
+      expect(readings[0]?.text).toContain("excluded_counts AS MATERIALIZED");
+    }
+
+    await store.upsertMeasurementSamples([{ sensorId: "meter", metric: "power", timestamp: "2026-09-02T00:04:00Z",
+      source: "api", quality: "stale", canonicalUnit: "W", value: 500 }]);
+    expect((await store.measurementAnalyticsRollup(input)).series[0]?.excludedSampleCount).toBe(7);
+    expect((await store.measurementAnalyticsRollup({ ...input, dataMode: "live" })).series[0]?.excludedSampleCount).toBe(5);
   } finally {
     await db.close();
   }

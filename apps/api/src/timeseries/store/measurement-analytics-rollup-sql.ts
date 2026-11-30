@@ -252,11 +252,11 @@ export function mergeableAnalyticsSql(
  * Summary rows carry `summary_target`; `preparation_required` tells the caller
  * the variant still has to be enqueued.
  */
-export function orderedAnalyticsSql(schema: string, source: OrderedAnalyticsSource = "cached"): string {
+export function orderedAnalyticsSql(schema: string, source: OrderedAnalyticsSource = "cached", { certifiedCounts = false } = {}): string {
   const table = qualifiedName(schema, "measurement_samples");
   const measurements = source === "canonical" || source === "canonical-cached"
     ? measurementCompatibilityRelation(table, "observed_at") : table;
-  const sources = orderedAnalyticsSources(schema, { source, measurements });
+  const sources = orderedAnalyticsSources(schema, { source, measurements, certifiedCounts });
   return `WITH requested_series AS (
       SELECT DISTINCT sensor_id, metric, aggregation, summary_width
       FROM jsonb_to_recordset($1::JSONB)
