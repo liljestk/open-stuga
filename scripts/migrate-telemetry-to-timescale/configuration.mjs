@@ -186,6 +186,9 @@ Options:
   --measurement-mode-identities
                            Test a bulk transfer and verify full measurement keys including data mode
                            on a staging archive. Keep the application disconnected from this archive.
+  --canonical-aggregate-days <from> <to>
+                           Prepare a half-open range of closed UTC days on a mode-scoped staging archive.
+                           Use YYYY-MM-DD bounds. Combine with --verify-only to inspect existing coverage.
   -h, --help               Show this help
 
 Safety and recovery:
@@ -252,6 +255,16 @@ export function compactObject(value) {
   return Object.fromEntries(Object.entries(value).filter(([, entry]) => entry !== undefined));
 }
 
+function canonicalDayBounds(from, to) {
+  const validDay = (value) => /^\d{4}-\d{2}-\d{2}$/.test(value) && !value.startsWith("0000-")
+    && Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value;
+  const today = new Date().toISOString().slice(0, 10);
+  if (!validDay(from) || !validDay(to) || from >= to || to > today) {
+    throw new Error("--canonical-aggregate-days requires increasing YYYY-MM-DD bounds covering closed UTC days");
+  }
+  return { from: `${from}T00:00:00.000Z`, to: `${to}T00:00:00.000Z` };
+}
+
 export function parseMigrationArgs(argv, env = process.env) {
   const parsed = {
     dryRun: false,
@@ -271,6 +284,10 @@ export function parseMigrationArgs(argv, env = process.env) {
     else if (argument === "--prepare-mode-indexes") parsed.prepareModeIndexes = true;
     else if (argument === "--stage-measurement-mode-identities") parsed.stageMeasurementModeIdentities = true;
     else if (argument === "--measurement-mode-identities") parsed.measurementModeIdentities = true;
+    else if (argument === "--canonical-aggregate-days") {
+      parsed.canonicalAggregateDays = canonicalDayBounds(readValue(argv, index, argument), readValue(argv, index + 1, argument));
+      index += 2;
+    }
     else if (argument === "--source") {
       parsed.source = readValue(argv, index, argument);
       parsed.sourceProvided = true;
@@ -309,6 +326,10 @@ export function parseMigrationArgs(argv, env = process.env) {
   )) throw new Error("--stage-measurement-mode-identities requires --snapshot and runs as a separate SQLite operation");
   if (parsed.measurementModeIdentities && (parsed.prepareModeIndexes || parsed.stageMeasurementModeIdentities)) {
     throw new Error("--measurement-mode-identities applies to bulk transfer, dry runs and destination verification");
+  }
+  if (parsed.canonicalAggregateDays && (parsed.dryRun || parsed.sourceProvided || parsed.snapshotProvided || parsed.checkpoint
+    || parsed.batchSize !== undefined || parsed.prepareModeIndexes || parsed.stageMeasurementModeIdentities || parsed.measurementModeIdentities)) {
+    throw new Error("--canonical-aggregate-days is a separate staging archive operation");
   }
   const sourceValue = parsed.source ?? env.DATABASE_PATH ?? "./data/climate-twin.sqlite";
   if (sourceValue === ":memory:") throw new Error("An in-memory SQLite database cannot be migrated");

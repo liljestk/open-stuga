@@ -17,12 +17,13 @@ import { registerTimeseriesStoreMethods, type TimeseriesStoreInternals } from ".
 import { postgresErrorCode } from "./connection.js";
 import { hasModeScopedMeasurementIdentity } from "../measurement-identity.js";
 import {
-  freshnessReady, measurementAggregateFreshnessSql, measurementFreshnessRelations,
+  certifiedDayWindowsSql, freshnessReady, measurementAggregateFreshnessSql, measurementFreshnessRelations,
   requestedFullUtcDaysSql, type MaterializedMeasurementScope,
 } from "../measurement-aggregate-freshness.js";
 
 type MaterializedRefresh = Extract<AggregateRefreshQuery, { scope: MaterializedMeasurementScope }>;
 type MaterializedRefreshSession = MaterializedRefresh & { client: PoolClient };
+type CanonicalWindow = QueryControl & { from: string; to: string };
 
 interface FreshnessSnapshotRow {
   day_start: string;
@@ -188,17 +189,30 @@ async function refreshNextDay(store: TimeseriesStoreInternals, scope: Materializ
   return (await store.refreshMeasurementAggregates({ ...control, scope, from, to })) > 0;
 }
 
+function validateMaterializedRange(query: CanonicalWindow, scope: MaterializedMeasurementScope): void {
+  const from = Date.parse(query.from);
+  const to = Date.parse(query.to);
+  if (!Number.isFinite(from) || !Number.isFinite(to) || from >= to) {
+    throw new RangeError("Certified aggregate refresh requires a finite, increasing range");
+  }
+  if (scope === "canonical" && (from % UTC_DAY_MS !== 0 || to % UTC_DAY_MS !== 0)) {
+    throw new RangeError("Canonical aggregate refresh requires complete UTC days");
+  }
+}
+
 declare module "../core.js" {
   interface TimeseriesStoreInternals {
     refreshMeasurementAggregates(query?: AggregateRefreshQuery): Promise<number>;
     refreshNextVerifiedMeasurementDay(control?: QueryControl): Promise<boolean>;
     refreshNextCanonicalMeasurementDay(control?: QueryControl): Promise<boolean>;
+    countCertifiedCanonicalMeasurementDays(query: CanonicalWindow): Promise<number>;
   }
 
   interface TimeseriesStoreCore {
     refreshMeasurementAggregates(query?: AggregateRefreshQuery): Promise<number>;
     refreshNextVerifiedMeasurementDay(control?: QueryControl): Promise<boolean>;
     refreshNextCanonicalMeasurementDay(control?: QueryControl): Promise<boolean>;
+    countCertifiedCanonicalMeasurementDays(query: CanonicalWindow): Promise<number>;
   }
 }
 
@@ -209,17 +223,20 @@ registerTimeseriesStoreMethods({
   async refreshNextCanonicalMeasurementDay(this: TimeseriesStoreInternals, control: QueryControl = {}): Promise<boolean> {
     return await hasModeScopedMeasurementIdentity(this, control) && refreshNextDay(this, "canonical", control);
   },
+  async countCertifiedCanonicalMeasurementDays(this: TimeseriesStoreInternals, query: CanonicalWindow): Promise<number> {
+    validateMaterializedRange(query, "canonical");
+    if (!await hasModeScopedMeasurementIdentity(this, query) || !await freshnessReady(this, query, { scope: "canonical" })) return 0;
+    for (const bucket of analyticsBuckets) {
+      if (!await this.__isContinuousAggregate(measurementAnalyticsAggregateName(bucket, "canonical"), query)) return 0;
+    }
+    const windows = certifiedDayWindowsSql(this.schema, { scope: "canonical", from: "$1::TIMESTAMPTZ", until: "$2::TIMESTAMPTZ" });
+    const result = await this.__query<{ count: number }>(`WITH ${windows} SELECT count(*)::INT AS count FROM fresh_days`, [query.from, query.to], query);
+    return result.rows[0]?.count ?? 0;
+  },
   /** Refresh compatibility rollups or explicitly prepare and refresh certified aggregates. */
   async refreshMeasurementAggregates(this: TimeseriesStoreInternals, query: AggregateRefreshQuery = {}): Promise<number> {
     if (query.scope === "verified" || query.scope === "canonical") {
-      const from = Date.parse(query.from);
-      const to = Date.parse(query.to);
-      if (!Number.isFinite(from) || !Number.isFinite(to) || from >= to) {
-        throw new RangeError("Certified aggregate refresh requires a finite, increasing range");
-      }
-      if (query.scope === "canonical" && (from % UTC_DAY_MS !== 0 || to % UTC_DAY_MS !== 0)) {
-        throw new RangeError("Canonical aggregate refresh requires complete UTC days");
-      }
+      validateMaterializedRange(query, query.scope);
     }
     const extension = await this.__query<ExtensionRow>(`SELECT (
       SELECT extversion FROM pg_extension WHERE extname = 'timescaledb'

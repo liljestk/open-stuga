@@ -392,9 +392,27 @@ the writer after offline schema maintenance so it detects the new key.
 Compatibility history on prepared stores selects a verified measurement ahead
 of an unclassified row with the same measurement key. Unclassified history
 without a verified counterpart remains available through compatibility reads.
-Archive history charts use raw buckets on prepared stores. Compatibility
-aggregate refresh is deferred, so keep production reads on the existing
-archive through this rehearsal.
+Archive history charts read certified canonical buckets and use raw canonical
+observations for uncovered days or partial ranges.
+
+### Prepare canonical aggregates on the staging archive
+
+After the mode-scoped transfer, leave the application and other archive
+writers disconnected. From a built checkout using the staging connection,
+prepare a half-open range of closed UTC dates. The end date is exclusive.
+
+```powershell
+node scripts/migrate-telemetry-to-timescale.mjs --canonical-aggregate-days 2026-09-01 2026-09-08
+node scripts/migrate-telemetry-to-timescale.mjs --canonical-aggregate-days 2026-09-01 2026-09-08 --verify-only
+```
+
+Preparation refreshes one day at a time and skips days already certified
+against the current archive generation and write history. Rerun the same
+range after a cancellation or late correction. `--verify-only` exits nonzero
+unless all requested days have current certificates and all three canonical
+continuous aggregates are present. These checks cover only the requested
+staging range. Keep production reads on the existing archive through the
+cutover and rollback rehearsal.
 
 ## Backup and restore
 

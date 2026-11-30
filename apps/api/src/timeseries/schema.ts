@@ -137,6 +137,17 @@ export function measurementAnalyticsAggregateName(
   return `${prefix}_${MEASUREMENT_ANALYTICS_BUCKETS[bucket].suffix}`;
 }
 
+export function archiveGenerationSchemaSql(schema: string): string[] {
+  const generation = qualifiedName(schema, "stugu_archive_generation");
+  return [
+    `CREATE TABLE IF NOT EXISTS ${generation} (
+      id INTEGER PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+      generation UUID NOT NULL DEFAULT gen_random_uuid()
+    )`,
+    `INSERT INTO ${generation} DEFAULT VALUES ON CONFLICT (id) DO NOTHING`,
+  ];
+}
+
 export function buildBaseSchemaSql(schemaName: string): string[] {
   const validatedSchema = validateSchemaName(schemaName);
   const schema = quoteIdentifier(validatedSchema);
@@ -161,11 +172,7 @@ export function buildBaseSchemaSql(schemaName: string): string[] {
       description TEXT NOT NULL,
       applied_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
     )`,
-    `CREATE TABLE IF NOT EXISTS ${relation("stugu_archive_generation")} (
-      id INTEGER PRIMARY KEY DEFAULT 1 CHECK (id = 1),
-      generation UUID NOT NULL DEFAULT gen_random_uuid()
-    )`,
-    `INSERT INTO ${relation("stugu_archive_generation")} DEFAULT VALUES ON CONFLICT (id) DO NOTHING`,
+    ...archiveGenerationSchemaSql(validatedSchema),
     `CREATE TABLE IF NOT EXISTS ${relation("archive_checkpoints")} (
       source_id TEXT NOT NULL CHECK (length(source_id) > 0),
       table_name TEXT NOT NULL CHECK (table_name IN (

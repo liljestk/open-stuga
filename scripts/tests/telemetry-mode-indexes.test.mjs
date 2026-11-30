@@ -51,6 +51,17 @@ test("measurement identity staging uses an explicit SQLite copy without archive 
   assert.throws(() => parseMigrationArgs([...command, "--verify-only"], {}), /separate SQLite operation/u);
 });
 
+test("canonical archive preparation accepts closed UTC date bounds and can verify without running the import", () => {
+  const env = { PGHOST: "example.test" };
+  const range = ["--canonical-aggregate-days", "2024-02-29", "2024-03-02"];
+  const verification = parseMigrationArgs([...range, "--verify-only"], env);
+  assert.equal(verification.verifyOnly, true);
+  assert.deepEqual(verification.canonicalAggregateDays, { from: "2024-02-29T00:00:00.000Z", to: "2024-03-02T00:00:00.000Z" });
+  assert.throws(() => parseMigrationArgs([...range, "--source", "ignored.sqlite"], env), /separate staging archive operation/u);
+  assert.throws(() => parseMigrationArgs([range[0], "2023-02-29", "2023-03-02"], env), /closed UTC days/u);
+  assert.throws(() => parseMigrationArgs([range[0], "2025-01-02", "2025-01-01"], env), /closed UTC days/u);
+});
+
 test("prepares verified mode indexes on both existing stores without changing boundaries or tags", async (t) => {
   const { sqlite, archive } = await stores(t);
   const values = ["sensor-1", "temperature", "live"];

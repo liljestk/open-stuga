@@ -36,6 +36,7 @@ import { DESTINATION_FINGERPRINT_VERSION, help, parseMigrationArgs } from "./con
 import { ensureAndRefreshMeasurementAggregates, provisionDestination, requireTimescaleDestination, validateDestinationSchema } from "./destination-schema.mjs";
 import { runModeIndexMaintenance } from "./mode-indexes.mjs";
 import { stageLocalMeasurementModeIdentities } from "./local-mode-identities.mjs";
+import { runCanonicalAggregateMaintenance } from "./canonical-aggregate-maintenance.mjs";
 
 export async function runDryMigration(options) {
   if (!existsSync(options.source)) throw new Error(`SQLite source does not exist: ${options.source}`);
@@ -55,6 +56,7 @@ export async function runDryMigration(options) {
 }
 
 export async function runMigration(options) {
+  if (options.canonicalAggregateDays) return runCanonicalAggregateMaintenance(options);
   if (options.stageMeasurementModeIdentities) return stageLocalMeasurementModeIdentities(options);
   if (options.prepareModeIndexes) return runModeIndexMaintenance(options);
   if (options.dryRun) return runDryMigration(options);
@@ -158,7 +160,7 @@ export async function runMigration(options) {
     // Compatibility aggregates group by the old identity and would count both rows.
     manifest.aggregateRefresh = options.measurementModeIdentities ? {
       status: "deferred",
-      reason: "Compatibility aggregate migration pending",
+      reason: "Prepare and verify canonical UTC days separately with --canonical-aggregate-days",
     } : {
       status: "passed",
       refreshedAt: new Date().toISOString(),
