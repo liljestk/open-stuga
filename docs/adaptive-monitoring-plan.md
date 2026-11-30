@@ -91,6 +91,13 @@ eligible and scored hours, abstentions, matched and unmatched episodes, and
 usable and wall-clock delays per fixture. It is always ineligible for advisory
 promotion. Save optional output outside Git.
 
+Review retention has a durable audit link. A review writes its bounded
+evidence summary in the same transaction, using only decisions already
+recorded for the reviewed revision. The low-priority worker backfills up to
+64 legacy reviews per pass, including while collection is off, and defers
+hourly pruning until that queue is drained. Summaries stay in the local
+database and follow review deletion and the demo-to-live purge.
+
 Forecast input policy v2 excludes sealed captures outside the collection
 horizon and hours with a guard already recorded at forecast issue. The same
 fence applies at the original cutoff of a frozen forecast. The replay includes

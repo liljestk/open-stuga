@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { AdaptiveFindingReview, AdaptiveFindingReviewWrite, AdaptiveShadowFinding } from "@climate-twin/contracts";
 import type { ClimateDatabase } from "../../db.js";
 import { HttpError } from "../../http-error.js";
+import { retainAdaptiveReviewEvidence } from "./review-evidence-retention.js";
 
 interface ReviewRow {
   id: string;
@@ -30,8 +31,8 @@ export function latestAdaptiveReview(database: ClimateDatabase, finding: Adaptiv
 }
 
 /** Called with the visible finding and its current revision inside the write transaction. */
-export function recordAdaptiveReview(database: ClimateDatabase, { finding, actor, input }: {
-  finding: AdaptiveShadowFinding; actor: string; input: AdaptiveFindingReviewWrite;
+export function recordAdaptiveReview(database: ClimateDatabase, { finding, actor, input, visible }: {
+  finding: AdaptiveShadowFinding; actor: string; input: AdaptiveFindingReviewWrite; visible: (sensorId: string) => boolean;
 }): AdaptiveFindingReview {
   const note = input.note?.trim() || null;
   const reportedRecovery = input.reportedRecovery ?? false;
@@ -57,6 +58,7 @@ export function recordAdaptiveReview(database: ClimateDatabase, { finding, actor
     id, finding.epochId, finding.direction, input.baseRevision, actor, input.idempotencyKey,
     input.disposition, note, Number(reportedRecovery), supersedesReviewId, recordedAt,
   );
+  retainAdaptiveReviewEvidence(database, id, visible);
   return { id, findingId: finding.id, findingRevision: input.baseRevision, disposition: input.disposition, note,
     reportedRecovery, supersedesReviewId, recordedAt };
 }

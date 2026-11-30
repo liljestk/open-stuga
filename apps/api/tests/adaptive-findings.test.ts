@@ -110,9 +110,12 @@ describe("Adaptive Home shadow findings routes", () => {
     await post({ ...repeat, idempotencyKey: "stale-review" }).expect(409);
     expect((await post(repeat).expect(200)).body).toEqual(revised);
     expect(runtime.database.db.prepare("SELECT count(*) AS count FROM adaptive_finding_reviews").get()).toEqual({ count: 2 });
+    expect(runtime.database.db.prepare("SELECT count(*) AS count FROM adaptive_review_evidence_summaries").get()).toEqual({ count: 2 });
+    expect(runtime.database.db.prepare("SELECT count(*) AS count FROM adaptive_review_evidence_pending").get()).toEqual({ count: 0 });
     runtime.database.activateRealDataMode();
     await post(repeat).expect(409);
     expect(runtime.database.db.prepare("SELECT count(*) AS count FROM adaptive_finding_reviews").get()).toEqual({ count: 0 });
+    expect(runtime.database.db.prepare("SELECT count(*) AS count FROM adaptive_review_evidence_summaries").get()).toEqual({ count: 0 });
   });
 
   it("combines stream states and findings, with scope counts and independently bound snapshot cursors", async () => {
@@ -187,6 +190,19 @@ describe("Adaptive Home shadow findings routes", () => {
     expect(older.evidence).toMatchObject({
       items: [{ hour: new Date(start).toISOString(), observed: 23, expected: 21, model: { version: "fixture/v1" } }], nextBefore: null,
     });
+    const review = (await owner.agent.post(`${detail}/reviews?dataMode=demo`).set("x-csrf-token", owner.csrf)
+      .send({ baseRevision: 2, idempotencyKey: "retained-evidence", disposition: "uncertain" }).expect(200)).body;
+    const summary = db.prepare("SELECT summary_json FROM adaptive_review_evidence_summaries WHERE review_id = ?")
+      .get(review.id) as { summary_json: string };
+    expect(JSON.parse(summary.summary_json)).toMatchObject({
+      version: 1, revision: { state: "stale" }, evidence: {
+        nextBefore: null, items: [
+          { reason: "missing-observation", observed: null, availableAt: null, expected: 21, model: { version: "fixture/v1" } },
+          { observed: 23, expected: 21 },
+        ],
+      },
+    });
+    expect(review).not.toHaveProperty("evidence");
     await owner.agent.get(detail).query({ dataMode: "demo", beforeEvidenceAt: "invalid" }).expect(400);
   });
 
@@ -222,8 +238,20 @@ describe("Adaptive Home shadow findings routes", () => {
       quantity: "temperature-offset", referenceSensorIds: [reference],
       items: [{ expected: 1, observed: 2.3, coverage: 20 / 24 }],
     });
+    const reviewPath = `${path}/${epoch.id}.higher/reviews?dataMode=demo`;
+    const record = async (idempotencyKey: string) => (await owner.agent.post(reviewPath).set("x-csrf-token", owner.csrf)
+      .send({ baseRevision: 1, idempotencyKey, disposition: "uncertain" }).expect(200)).body.id as string;
+    const summary = (id: string) => JSON.parse((db.db.prepare("SELECT summary_json FROM adaptive_review_evidence_summaries WHERE review_id = ?")
+      .get(id) as { summary_json: string }).summary_json);
+    const reviewed = await record("visible-peer");
+    expect(summary(reviewed).evidence).toMatchObject({
+      availability: "available", referenceSensorIds: [reference], items: [{ observed: 2.3, expected: 1 }],
+    });
     db.deleteSensor(reference);
     const historic = (await owner.agent.get(detail).expect(200)).body;
     expect(historic.evidence).toMatchObject({ availability: "unavailable", referenceSensorIds: [], items: [] });
+    expect(summary(await record("unavailable-peer")).evidence).toMatchObject({
+      availability: "unavailable", referenceSensorIds: [], items: [],
+    });
   });
 });

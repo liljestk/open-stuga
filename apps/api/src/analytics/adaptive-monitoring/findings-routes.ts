@@ -103,7 +103,7 @@ export function registerAdaptiveFindingsRoutes(context: AnalyticsQueryRouteConte
     const review = context.database.transaction(() => {
       const finding = readVisibleAdaptiveFinding(context.database, scope, { id, visible });
       if (!finding) throw new HttpError(404, "ADAPTIVE_FINDING_NOT_FOUND", "Adaptive Home finding not found");
-      return recordAdaptiveReview(context.database, { finding, actor, input });
+      return recordAdaptiveReview(context.database, { finding, actor, input, visible });
     });
     response.json(review);
   });

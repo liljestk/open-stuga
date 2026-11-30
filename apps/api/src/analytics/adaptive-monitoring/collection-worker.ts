@@ -13,6 +13,7 @@ import { AdaptiveCollectionStore } from "./collection-store.js";
 import { AdaptiveClimateArtifacts } from "./climate-artifacts.js";
 import { AdaptiveClimateLedger } from "./climate-ledger.js";
 import { AdaptiveReferenceDetector } from "./reference-detector.js";
+import { backfillAdaptiveReviewEvidence, hasPendingAdaptiveReviewEvidence } from "./review-evidence-retention.js";
 
 const BETWEEN_PASSES_MS = 60_000;
 const DEADLINE_MS = 30_000;
@@ -133,7 +134,7 @@ export class AdaptiveCollectionWorker {
     try {
       const dataMode = this.#store.dataMode();
       const optedIn = this.#store.hasOptIn(dataMode);
-      if (!optedIn && !this.#store.hasExpiredEvidence() && !this.#climateLedger.hasExpired() && !this.#references.hasExpiredEvidence()) {
+      if (!optedIn && !this.#needsMaintenance()) {
         this.#state = { state: "idle" };
         return;
       }
@@ -149,9 +150,7 @@ export class AdaptiveCollectionWorker {
         this.#state = { state: "running" };
         await this.#collect(dataMode, signal);
         signal.throwIfAborted();
-        this.options.database.pruneAdaptiveHours();
-        this.#climateLedger.pruneExpired();
-        this.#references.pruneExpired();
+        this.#maintainEvidence();
       } finally {
         await lease.release();
       }
@@ -168,6 +167,18 @@ export class AdaptiveCollectionWorker {
         });
       }
     }
+  }
+
+  #needsMaintenance(): boolean {
+    return this.#store.hasExpiredEvidence() || this.#climateLedger.hasExpired()
+      || this.#references.hasExpiredEvidence() || hasPendingAdaptiveReviewEvidence(this.options.database);
+  }
+
+  #maintainEvidence(): void {
+    if (!backfillAdaptiveReviewEvidence(this.options.database)) return;
+    this.options.database.pruneAdaptiveHours();
+    this.#climateLedger.pruneExpired();
+    this.#references.pruneExpired();
   }
 
   async #collect(dataMode: DataMode, signal: AbortSignal): Promise<void> {

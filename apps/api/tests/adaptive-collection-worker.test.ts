@@ -3,11 +3,13 @@ import type { DataMode } from "@climate-twin/contracts";
 import { AdaptiveCollectionWorker } from "../src/analytics/adaptive-monitoring/collection-worker.js";
 import { AdaptiveClimateArtifacts } from "../src/analytics/adaptive-monitoring/climate-artifacts.js";
 import { AdaptiveClimateLedger } from "../src/analytics/adaptive-monitoring/climate-ledger.js";
+import { ADAPTIVE_HOUR_RETENTION_MS } from "../src/analytics/adaptive-monitoring/closed-hour.js";
 import { adaptiveQualificationWindow } from "../src/analytics/adaptive-monitoring/evidence.js";
 import { qualifyAdaptiveClimateModel, type QualificationInput } from "../src/analytics/adaptive-monitoring/climate-qualification.js";
 import { HOUR_MS } from "../src/analytics/forecast/models.js";
 import { AnalyticsWorkLimiter, BACKGROUND_ANALYTICS_STARTUP_GRACE_MS } from "../src/analytics/work-limiter.js";
 import { ClimateDatabase } from "../src/db.js";
+import { migrateAdaptiveFindingsReview } from "../src/db/migrations/adaptive-findings-review-schema.js";
 
 const homeId = "adaptive-collection-home";
 
@@ -99,6 +101,58 @@ describe("Adaptive Home shadow collection", () => {
       .toEqual({ count: 4 });
     expect(captured().count).toBe(256);
     expect(captured().last).toBeLessThan(Math.floor(Date.now() / HOUR_MS) * HOUR_MS);
+  });
+
+  it("drains a bounded legacy review backlog before pruning expired hourly detail", async () => {
+    createHome();
+    addStream("retention-target");
+    enable("demo");
+    const scope = { houseId: homeId, sensorId: "retention-target", dataMode: "demo", metric: "temperature", purpose: "climate" } as const;
+    const epoch = database.ensureAdaptiveEvidenceEpoch(scope)!;
+    const target = Math.ceil(Date.now() / HOUR_MS) * HOUR_MS;
+    const recorded = target + HOUR_MS + 2_000;
+    const db = database.db;
+    db.prepare(`INSERT INTO adaptive_climate_episode_revisions
+      (epoch_id, direction, revision, state, target_hour, recorded_at) VALUES (?, 'higher', 1, 'candidate', ?, ?)`)
+      .run(epoch.id, target, recorded);
+    db.prepare(`INSERT INTO adaptive_hourly_evidence
+      (epoch_id, hour, captured_at, value, coverage, observation_source) VALUES (?, ?, ?, 23, 1, 'mock')`)
+      .run(epoch.id, target, recorded);
+    db.prepare(`INSERT INTO adaptive_climate_detector_hours
+      (epoch_id, target_hour, decided_at, admitted, reason) VALUES (?, ?, ?, 0, 'missing-prediction')`)
+      .run(epoch.id, target, recorded);
+    // Reproduce a database that already held reviews when this schema was added.
+    db.exec(`DROP TRIGGER adaptive_review_evidence_enqueue;
+      DELETE FROM metadata WHERE key = 'adaptive_review_evidence_backfill_v1'`);
+    const review = db.prepare(`INSERT INTO adaptive_finding_reviews (id, epoch_id, direction, finding_revision, actor_id,
+      idempotency_key, disposition, reported_recovery, recorded_at) VALUES (?, ?, 'higher', 1, 'owner', ?, 'uncertain', 0, ?)`);
+    for (let index = 0; index < 65; index++) review.run(`review-${index}`, epoch.id, `key-${index}`, new Date(recorded + 1).toISOString());
+    database.transaction(() => migrateAdaptiveFindingsReview(db));
+    expect(db.prepare("SELECT count(*) AS count FROM adaptive_review_evidence_pending").get()).toEqual({ count: 65 });
+    database.changeAdaptiveMonitoringSettings({ houseId: homeId, actorUserId: "test-owner",
+      change: { action: "set-mode", mode: "off", dataMode: "demo", baseRevision: 1 } });
+    vi.setSystemTime(recorded + ADAPTIVE_HOUR_RETENTION_MS + HOUR_MS);
+    await worker.runOnce();
+    expect(db.prepare("SELECT count(*) AS count FROM adaptive_review_evidence_summaries").get()).toEqual({ count: 64 });
+    expect(captured().count).toBe(1);
+    database.transaction(() => migrateAdaptiveFindingsReview(db));
+    expect(db.prepare("SELECT count(*) AS count FROM adaptive_review_evidence_pending").get()).toEqual({ count: 1 });
+    const restarted = new AdaptiveCollectionWorker({ database, limiter, admit });
+    try {
+      await restarted.runOnce();
+    } finally {
+      await restarted.stop();
+    }
+    expect(db.prepare("SELECT count(*) AS count FROM adaptive_review_evidence_pending").get()).toEqual({ count: 0 });
+    const summary = db.prepare("SELECT summary_json FROM adaptive_review_evidence_summaries WHERE review_id = 'review-64'")
+      .get() as { summary_json: string };
+    expect(JSON.parse(summary.summary_json)).toMatchObject({
+      revision: { state: "candidate" }, evidence: { availability: "available", items: [{ coverage: 1, reason: "missing-prediction" }] },
+    });
+    expect(captured().count).toBe(0);
+    expect(db.prepare("SELECT count(*) AS count FROM adaptive_finding_reviews").get()).toEqual({ count: 65 });
+    expect(() => db.prepare("UPDATE adaptive_review_evidence_summaries SET summary_json = '{}' WHERE review_id = 'review-64'").run())
+      .toThrow("immutable");
   });
 
   it("cancels queued work on shutdown and fences a demo pass after live activation", async () => {
