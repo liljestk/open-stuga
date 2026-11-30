@@ -98,6 +98,15 @@ recorded for the reviewed revision. The low-priority worker backfills up to
 hourly pruning until that queue is drained. Summaries stay in the local
 database and follow review deletion and the demo-to-live purge.
 
+After hourly cleanup, daily retention scans process at most 32 rows per pass
+in each of four lanes for climate and reference revisions and artifacts. The
+scan can resume after restart. Revisions of resolved or expired findings and
+superseded artifacts qualify for retirement after 365 days. Active and stale
+findings, their artifacts, models still in use, and artifacts needed by
+retained hourly evidence are protected. A reopened finding continues from
+the last revision number. An exact review retry remains available to the
+original authorized reviewer.
+
 Forecast input policy v2 excludes sealed captures outside the collection
 horizon and hours with a guard already recorded at forecast issue. The same
 fence applies at the original cutoff of a frozen forecast. The replay includes

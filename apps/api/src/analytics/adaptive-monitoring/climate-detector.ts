@@ -5,6 +5,7 @@ import { ADAPTIVE_CAPTURE_HORIZON_MS, ADAPTIVE_HOUR_RETENTION_MS } from "./close
 import { detectProspectiveDeparture, initialDetectorState, type DetectorHour, type DetectorState } from "./prospective-departure.js";
 import type { ResidualEvidence } from "./residual-policy.js";
 import { AdaptiveClimateContext, type ClimateContextGuard } from "./climate-context.js";
+import { recordAdaptiveEpisodeRevision } from "./episode-revisions.js";
 
 const CAPTURE_GRACE_MS = 2 * HOUR_MS;
 const MAX_DECISIONS_PER_PASS = 8;
@@ -101,12 +102,9 @@ export class AdaptiveClimateDetector {
       decision.calibration ? JSON.stringify(decision.calibration) : null, Number(decision.admitted), decision.reason,
       guard ? JSON.stringify(guard) : null);
     if (decision.revision) {
-      const { direction, state: status } = decision.revision;
-      this.database.db.prepare(`INSERT INTO adaptive_climate_episode_revisions
-        (epoch_id, direction, revision, state, target_hour, recorded_at)
-        VALUES (?, ?, (SELECT coalesce(max(revision), 0) + 1 FROM adaptive_climate_episode_revisions
-          WHERE epoch_id = ? AND direction = ?), ?, ?, ?)`)
-        .run(epoch.id, direction, epoch.id, direction, status, sample.hour, now);
+      recordAdaptiveEpisodeRevision(this.database, {
+        ...decision.revision, epochId: epoch.id, purpose: epoch.purpose, targetHour: sample.hour, recordedAt: now,
+      });
     }
   }
 

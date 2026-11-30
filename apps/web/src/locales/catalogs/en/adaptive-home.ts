@@ -36,6 +36,7 @@ export const enAdaptiveHome = {
   "adaptive.direction.lower": "{sensor} · {metric} below expected",
   "adaptive.reviewChange": "Review change",
   "adaptive.backToFindings": "Back to findings",
+  "adaptive.findingUnavailable": "This finding is unavailable. Return to the findings list.",
   "adaptive.previousPage": "Previous page",
   "adaptive.nextPage": "Next page",
   "adaptive.previousBaseline": "This finding belongs to an earlier baseline.",

@@ -36,6 +36,7 @@ export const svAdaptiveHome = {
   "adaptive.direction.lower": "{sensor} · {metric} under förväntat",
   "adaptive.reviewChange": "Granska förändring",
   "adaptive.backToFindings": "Tillbaka till fynd",
+  "adaptive.findingUnavailable": "Det här fyndet är inte tillgängligt. Gå tillbaka till listan över fynd.",
   "adaptive.previousPage": "Föregående sida",
   "adaptive.nextPage": "Nästa sida",
   "adaptive.previousBaseline": "Fyndet tillhör en tidigare baslinje.",

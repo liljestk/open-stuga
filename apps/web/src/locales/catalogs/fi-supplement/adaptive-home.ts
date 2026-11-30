@@ -36,6 +36,7 @@ export const fiAdaptiveHome = {
   "adaptive.direction.lower": "{sensor} · {metric} alittaa odotetun tason",
   "adaptive.reviewChange": "Tarkastele muutosta",
   "adaptive.backToFindings": "Takaisin havaintoihin",
+  "adaptive.findingUnavailable": "Tämä havainto ei ole saatavilla. Palaa havaintoluetteloon.",
   "adaptive.previousPage": "Edellinen sivu",
   "adaptive.nextPage": "Seuraava sivu",
   "adaptive.previousBaseline": "Havainto kuuluu aiempaan vertailutasoon.",

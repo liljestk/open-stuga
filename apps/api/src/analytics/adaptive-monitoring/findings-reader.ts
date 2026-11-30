@@ -6,6 +6,7 @@ import type { ClimateDatabase } from "../../db.js";
 import { HttpError } from "../../http-error.js";
 import { latestAdaptiveReview } from "./finding-reviews.js";
 import { adaptiveFindingEvidence } from "./finding-evidence-reader.js";
+import { adaptiveEpisodeIdParts } from "./episode-revisions.js";
 
 interface EpisodeRow {
   epoch_id: string;
@@ -20,8 +21,6 @@ interface EpisodeRow {
   recorded_at: number;
 }
 
-const EPOCH_ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
-const EPISODE_ID = /^([a-f0-9-]+)\.(higher|lower)$/;
 const revisionsFrom = `WITH revisions AS (
   SELECT e.id AS epoch_id, e.purpose, e.property_id, e.sensor_id, e.metric, r.direction, r.revision, r.state, r.target_hour, r.recorded_at
   FROM adaptive_evidence_epochs e JOIN adaptive_climate_episode_revisions r ON r.epoch_id = e.id
@@ -57,16 +56,11 @@ function decodeCursor(raw: string | undefined, signature: string): string {
   try {
     const value: unknown = JSON.parse(Buffer.from(raw, "base64url").toString("utf8"));
     if (!Array.isArray(value) || value.length !== 2 || value[0] !== signature
-      || typeof value[1] !== "string" || !episodeParts(value[1])) throw invalidCursor();
+      || typeof value[1] !== "string" || !adaptiveEpisodeIdParts(value[1])) throw invalidCursor();
     return value[1];
   } catch {
     throw invalidCursor();
   }
-}
-
-function episodeParts(id: string): [string, string] | null {
-  const match = EPISODE_ID.exec(id);
-  return match?.[1] && EPOCH_ID.test(match[1]) ? [match[1], match[2]!] : null;
 }
 
 function revision(row: EpisodeRow): AdaptiveFindingRevision {
@@ -125,7 +119,7 @@ interface DetailOptions extends EpisodeAccess {
 
 function visibleEpisode(database: ClimateDatabase, scope: AdaptiveSettingsScope, options: EpisodeAccess) {
   database.adaptiveMonitoringSettings(scope);
-  const parts = episodeParts(options.id);
+  const parts = adaptiveEpisodeIdParts(options.id);
   if (!parts) return null;
   const parameters = [scope.houseId, scope.dataMode, scope.houseId, scope.dataMode, ...parts];
   const prefix = `${revisionsFrom} SELECT * FROM revisions WHERE epoch_id = ? AND direction = ?`;

@@ -1,6 +1,7 @@
 import type { AdaptiveEvidencePurpose, AdaptiveFindingState } from "@climate-twin/contracts";
 import type { ClimateDatabase } from "../../db.js";
 import { adaptiveFindingEvidence } from "./finding-evidence-reader.js";
+import { adaptiveEpisodeTable } from "./episode-revisions.js";
 
 const BACKFILL_BATCH = 64;
 const SUMMARY_EVIDENCE_HOURS = 3;
@@ -32,8 +33,7 @@ export function retainAdaptiveReviewEvidence(
     JOIN adaptive_review_evidence_pending pending ON pending.review_id = review.id WHERE review.id = ?`)
     .get(reviewId) as ReviewedRevision | undefined;
   if (!review) return;
-  const comparison = review.purpose === "sensor-comparison";
-  const revisionTable = comparison ? "adaptive_reference_episode_revisions" : "adaptive_climate_episode_revisions";
+  const revisionTable = adaptiveEpisodeTable(review.purpose);
   const revision = database.db.prepare(`SELECT target_hour, recorded_at, state FROM ${revisionTable}
     WHERE epoch_id = ? AND direction = ? AND revision = ?`)
     .get(review.epoch_id, review.direction, review.finding_revision) as RevisionRow | undefined;

@@ -8,7 +8,7 @@ import { bodyObject, enumValue, optionalBoolean, optionalString, rejectUnknownFi
 import type { Request, Response } from "express";
 import type { AnalyticsQueryRouteContext } from "../query/routes.js";
 import { adaptiveFindingDetail, adaptiveFindingsPage, readVisibleAdaptiveFinding } from "./findings-reader.js";
-import { recordAdaptiveReview } from "./finding-reviews.js";
+import { recordAdaptiveReview, retryRetiredAdaptiveReview } from "./finding-reviews.js";
 import { adaptiveHomeSnapshot } from "./snapshot-reader.js";
 import type { AdaptiveCollectionWorker } from "./collection-worker.js";
 
@@ -102,8 +102,10 @@ export function registerAdaptiveFindingsRoutes(context: AnalyticsQueryRouteConte
     const input = parseReview(request.body);
     const review = context.database.transaction(() => {
       const finding = readVisibleAdaptiveFinding(context.database, scope, { id, visible });
-      if (!finding) throw new HttpError(404, "ADAPTIVE_FINDING_NOT_FOUND", "Adaptive Home finding not found");
-      return recordAdaptiveReview(context.database, { finding, actor, input, visible });
+      if (finding) return recordAdaptiveReview(context.database, { finding, actor, input, visible });
+      const replay = retryRetiredAdaptiveReview(context.database, scope, { findingId: id, actor, input, visible });
+      if (replay) return replay;
+      throw new HttpError(404, "ADAPTIVE_FINDING_NOT_FOUND", "Adaptive Home finding not found");
     });
     response.json(review);
   });

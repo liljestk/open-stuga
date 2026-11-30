@@ -6,7 +6,7 @@ import {
   type AdaptiveShadowFinding, type MeasurementDefinition, type UnitSystem,
 } from "@climate-twin/contracts";
 import { adaptiveMonitoringApi } from "../../api/adaptive-monitoring";
-import { apiErrorStatus } from "../../api/support/request-error";
+import { ApiRequestError, apiErrorStatus } from "../../api/support/request-error";
 import { createClientUuid } from "../../clientUuid";
 import { queryClient } from "../../data/queryClient";
 import { useI18n } from "../../i18n";
@@ -32,6 +32,9 @@ export function AdaptiveFindingPanel(props: Readonly<Props>) {
     queryKey: key, retry: false, queryFn: ({ signal }) => adaptiveMonitoringApi.finding(scope, findingId, { signal }),
   }, queryClient);
   if (detail.isPending) return <p role="status">{t("common.loading")}</p>;
+  if (detail.error instanceof ApiRequestError && detail.error.code === "ADAPTIVE_FINDING_NOT_FOUND") {
+    return <p className="adaptive-message" role="alert">{t("adaptive.findingUnavailable")}</p>;
+  }
   if (detail.isError) return <AdaptiveRequestError error={detail.error} onRetry={() => void detail.refetch()} />;
   return <>
     <h3>{props.findingTitle(detail.data.finding)}</h3>

@@ -302,6 +302,12 @@ evidence hours and the reviewed revision. A bounded worker pass backfills
 legacy reviews before hourly detail is pruned, preserving missing evidence as
 it was recorded. Exact retries keep the same summary. Live-mode activation
 removes demo review summaries with their reviews.
+The background worker also retires terminal finding revisions and
+superseded artifacts after 365 days. It protects active and stale findings,
+models in use, and artifacts linked from retained hourly evidence. Retired
+findings leave the diagnostics list and old deep links can return to current
+findings. Stable revision sequences and private review links survive
+retirement. Per-Home episode and per-stream artifact caps remain open.
 The combined snapshot reports visible stream readiness and scope-wide counts,
 with separate snapshot-bound cursors for streams and findings. Finding detail
 pages the retained observations or reference offsets, their calibrated ranges,

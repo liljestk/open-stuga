@@ -14,6 +14,7 @@ import { AdaptiveClimateArtifacts } from "./climate-artifacts.js";
 import { AdaptiveClimateLedger } from "./climate-ledger.js";
 import { AdaptiveReferenceDetector } from "./reference-detector.js";
 import { backfillAdaptiveReviewEvidence, hasPendingAdaptiveReviewEvidence } from "./review-evidence-retention.js";
+import { hasDueAdaptiveRetirement, retireAdaptiveHistory } from "./history-retention.js";
 
 const BETWEEN_PASSES_MS = 60_000;
 const DEADLINE_MS = 30_000;
@@ -171,7 +172,8 @@ export class AdaptiveCollectionWorker {
 
   #needsMaintenance(): boolean {
     return this.#store.hasExpiredEvidence() || this.#climateLedger.hasExpired()
-      || this.#references.hasExpiredEvidence() || hasPendingAdaptiveReviewEvidence(this.options.database);
+      || this.#references.hasExpiredEvidence() || hasPendingAdaptiveReviewEvidence(this.options.database)
+      || hasDueAdaptiveRetirement(this.options.database, Date.now());
   }
 
   #maintainEvidence(): void {
@@ -179,6 +181,7 @@ export class AdaptiveCollectionWorker {
     this.options.database.pruneAdaptiveHours();
     this.#climateLedger.pruneExpired();
     this.#references.pruneExpired();
+    retireAdaptiveHistory(this.options.database, Date.now());
   }
 
   async #collect(dataMode: DataMode, signal: AbortSignal): Promise<void> {

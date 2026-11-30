@@ -6,6 +6,7 @@ import { HOUR_MS, hourStart } from "../forecast/models.js";
 import { AdaptiveClimateContext } from "./climate-context.js";
 import { ADAPTIVE_CAPTURE_HORIZON_MS, ADAPTIVE_HOUR_RETENTION_MS } from "./closed-hour.js";
 import { latestClosedQualificationWindow, evidenceByHour } from "./evidence.js";
+import { recordAdaptiveEpisodeRevision } from "./episode-revisions.js";
 import {
   assessReferenceDay, peersAgree, qualifyReferencePairs, referencePairFromEvidence, REFERENCE_COMPARISON_VERSION,
   REFERENCE_DAY_HOURS, REFERENCE_PAIR_WAIT_MS,
@@ -136,11 +137,9 @@ export class AdaptiveReferenceDetector {
        pair_offset, pair_spread, pair_available_at, context_guard_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
       .run(epoch.id, hour, now, state, direction, offsetChange, pairs.length, reason,
         usable?.offset ?? null, usable?.spread ?? null, usable?.availableAt ?? null, guard ? JSON.stringify(guard) : null);
-    if (direction && (previous?.state !== state || previous.direction !== direction)) {
-      this.database.db.prepare(`INSERT INTO adaptive_reference_episode_revisions
-        (epoch_id, direction, revision, target_hour, recorded_at, state)
-        VALUES (?, ?, (SELECT coalesce(max(revision), 0) + 1 FROM adaptive_reference_episode_revisions
-            WHERE epoch_id = ? AND direction = ?), ?, ?, ?)`).run(epoch.id, direction, epoch.id, direction, hour, now, state);
+    if (direction && (state === "candidate" || state === "stale" || state === "resolved")
+      && (previous?.state !== state || previous.direction !== direction)) {
+      recordAdaptiveEpisodeRevision(this.database, { epochId: epoch.id, purpose: epoch.purpose, direction, state, targetHour: hour, recordedAt: now });
     }
     return { target_hour: hour, state, direction };
   }

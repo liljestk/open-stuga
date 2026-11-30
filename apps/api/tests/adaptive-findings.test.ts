@@ -2,6 +2,7 @@ import { isAdaptiveFindingDetail, isAdaptiveFindingReview, isAdaptiveFindingsPag
 import request from "supertest";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { ApiRuntime } from "../src/app.js";
+import { retireAdaptiveHistory } from "../src/analytics/adaptive-monitoring/history-retention.js";
 import { authRuntime, setupOwner } from "./local-authTestSupport.js";
 
 const houseId = "house-main";
@@ -157,6 +158,30 @@ describe("Adaptive Home shadow findings routes", () => {
     db.updateSensor("shadow-fixture", { x: 2 });
     const fresh = (await owner.agent.get(snapshotPath).query({ dataMode: "demo" }).expect(200)).body;
     expect(fresh.findings.items).toEqual(expect.arrayContaining([expect.objectContaining({ epochId, epochCurrent: false })]));
+  });
+
+  it("fences retired findings while preserving exact retries for the original reviewer", async () => {
+    const start = Date.now() - 400 * 24 * hour;
+    const epochId = seedFindings(start);
+    const detail = `${path}/${epochId}.higher`;
+    const reviews = `${detail}/reviews?dataMode=demo`;
+    const db = runtime.database;
+    db.db.prepare(`INSERT INTO adaptive_climate_episode_revisions
+      (epoch_id, direction, revision, state, target_hour, recorded_at) VALUES (?, 'higher', 3, 'resolved', ?, ?)`)
+      .run(epochId, start + 2 * hour, start + 3 * hour);
+    const input = { baseRevision: 3, idempotencyKey: "historic-review", disposition: "useful" };
+    const post = (body: object) => owner.agent.post(reviews).set("x-csrf-token", owner.csrf).send(body);
+    const saved = (await post(input).expect(200)).body;
+    const snapshotBefore = (await owner.agent.get(snapshotPath).query({ dataMode: "demo", limit: 1 }).expect(200)).body;
+    retireAdaptiveHistory(db, Date.now());
+    await owner.agent.get(detail).query({ dataMode: "demo" }).expect(404);
+    await owner.agent.get(snapshotPath).query({ dataMode: "demo", findingCursor: snapshotBefore.findings.nextCursor }).expect(409);
+    expect((await post(input).expect(200)).body).toEqual(saved);
+    await post({ ...input, disposition: "uncertain" }).expect(409);
+    await post({ ...input, idempotencyKey: "new-review" }).expect(404);
+    db.deleteSensor("shadow-fixture");
+    await post(input).expect(404);
+    expect(db.db.prepare("SELECT count(*) AS count FROM adaptive_review_evidence_summaries").get()).toEqual({ count: 1 });
   });
 
   it("pages the evidence seen by the detector without substituting a later observation", async () => {
