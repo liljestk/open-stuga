@@ -11,7 +11,7 @@
     "apps/api/src/analytics/home-monitoring/insights.ts": [27],
     "apps/api/src/analytics/home-monitoring/model.ts": [18],
     "apps/api/src/analytics/home-performance/derive-support.ts": [33, 32, 28],
-    "apps/api/src/analytics/home-performance/derive.ts": [38],
+    "apps/api/src/analytics/home-performance/derive.ts": [28],
     "apps/api/src/analytics/home-performance/model.ts": [28],
     "apps/api/src/analytics/house-parameters.ts": [19],
     "apps/api/src/analytics/query/analytics-query.ts": [74, 18],

@@ -264,6 +264,16 @@ stale, and resolved episode revisions. The detector treats late captures as
 missing for the original decision. Its comparisons describe a changed
 relationship between sensors. Real-Home qualification remains open.
 
+A separate synthetic reference replay detected both held-out 48-hour offset
+changes in 12 usable hours with the learned and fixed comparators. Peer disagreement
+made an existing episode stale until paired coverage recovered. Late backfill
+and a common outage reduced coverage without opening episodes. The fixed
+offset carried an unmatched candidate into the holdout for a fixture whose
+initial offset settled before calibration. On the same admitted pairs, the
+Home Performance offset check detected the changes after 19 and 17 usable
+hours and flagged the reversal at recovery in each case. Its rolling
+48-hour replay cadence is specific to the synthetic comparison.
+
 Signed-in Owners and Admins can retrieve stored shadow episodes and their
 revision history through the v2 findings routes. Requests are scoped to an
 active local Home and explicit data mode. Historical epochs are marked on the

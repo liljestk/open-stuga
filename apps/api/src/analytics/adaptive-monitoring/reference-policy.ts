@@ -1,8 +1,11 @@
 import { maximum, median, medianAbsoluteDeviation, minimum, quantile } from "@climate-twin/analytics-kernel";
+import type { AdaptiveHourlyEvidence } from "@climate-twin/contracts";
 import { HOUR_MS } from "../forecast/models.js";
 
 export const REFERENCE_COMPARISON_VERSION = "adaptive-reference-comparison/v1";
 export const REFERENCE_DAY_HOURS = 24;
+export const REFERENCE_PAIR_WAIT_MS = 2 * HOUR_MS;
+export const MIN_REFERENCE_SHIFT_C = 0.7;
 const WEEK_HOURS = 168;
 const MIN_PAIRED_COVERAGE = 0.8;
 
@@ -37,6 +40,17 @@ export function pairTemperatures(input: {
   };
 }
 
+export function referencePairFromEvidence(
+  points: readonly (AdaptiveHourlyEvidence | undefined)[], hour: number, knownAt: number,
+): ReferencePair | null {
+  const sealed = points.filter((point): point is AdaptiveHourlyEvidence => !!point && point.availableAt <= knownAt);
+  if (sealed.length < 2 || sealed.length !== points.length) return null;
+  return pairTemperatures({
+    hour, availableAt: maximum(sealed.map((point) => point.availableAt))!,
+    target: sealed[0]!.value, references: sealed.slice(1).map((point) => point.value),
+  });
+}
+
 export function peersAgree(pair: ReferencePair, limit: number): boolean {
   return pair.spread <= limit + 1e-9;
 }
@@ -61,7 +75,7 @@ export function qualifyReferencePairs(pairs: ReferencePair[], from: number): Ref
   const offsets = calibrationPairs.map((pair) => pair.offset);
   const offset = median(offsets)!;
   const scale = 1.4826 * medianAbsoluteDeviation(offsets, offset)!;
-  const threshold = Math.max(0.7, 4 * scale);
+  const threshold = Math.max(MIN_REFERENCE_SHIFT_C, 4 * scale);
   const evaluation = agreed[2]!;
   const holdoutCoverage = evaluation.filter((pair) => Math.abs(pair.offset - offset) <= threshold).length / evaluation.length;
   return {

@@ -10,16 +10,20 @@ import { replayFixedShadowClimate, replayQualifiedClimate } from "../apps/api/sr
 import {
   qualifiedReplayScenarios, SHADOW_EVALUATION_FROM, SHADOW_EVALUATION_TO, SHADOW_EVIDENCE_POLICY,
 } from "../apps/api/src/analytics/adaptive-monitoring/qualified-replay-scenarios.js";
+import { REFERENCE_COMPARISON_VERSION } from "../apps/api/src/analytics/adaptive-monitoring/reference-policy.js";
+import { replayTemperatureReferences } from "../apps/api/src/analytics/adaptive-monitoring/reference-replay.js";
+import { referenceReplayScenarios } from "../apps/api/src/analytics/adaptive-monitoring/reference-replay-scenarios.js";
 
 const args = process.argv.slice(2);
 const qualifyClimate = args[0] === "--climate-qualification";
 const shadowReplay = args[0] === "--shadow-replay";
-if (qualifyClimate || shadowReplay) args.shift();
+const referenceReplay = args[0] === "--reference-replay";
+if (qualifyClimate || shadowReplay || referenceReplay) args.shift();
 if (args.length && (args.length !== 2 || args[0] !== "--output" || !args[1])) {
-  throw new Error("Usage: npm run evaluate:adaptive -- [--climate-qualification | --shadow-replay] [--output PATH]");
+  throw new Error("Usage: npm run evaluate:adaptive -- [--climate-qualification | --shadow-replay | --reference-replay] [--output PATH]");
 }
 const scenarios = adaptiveEvaluationScenarios();
-const results = (qualifyClimate || shadowReplay ? [] : scenarios).flatMap((scenario) => (["persistence", "same-hour-yesterday"] as const).map((baseline) => {
+const results = (qualifyClimate || shadowReplay || referenceReplay ? [] : scenarios).flatMap((scenario) => (["persistence", "same-hour-yesterday"] as const).map((baseline) => {
   const replay = replayAdaptiveBaseline({
     evidence: scenario.evidence,
     policy: { epochId: "synthetic-epoch", dataMode: "live", trustworthyFrom: 0 },
@@ -135,7 +139,66 @@ function shadowReceipt() {
   };
 }
 
-const receipt = shadowReplay ? shadowReceipt() : qualifyClimate ? climateReceipt() : baselineReceipt;
+function referenceMetrics(
+  series: ReturnType<typeof replayTemperatureReferences>["learned"],
+  event: ReturnType<typeof referenceReplayScenarios>[number]["event"],
+) {
+  const points = series.filter((point) => point.hour >= SHADOW_EVALUATION_FROM);
+  const carriedIn = series.find((point) => point.hour === SHADOW_EVALUATION_FROM - HOUR_MS);
+  const opened = points.filter((point) => point.opened);
+  const detection = event && opened.find((point) => point.hour >= event.from && point.hour < event.to
+    && point.direction === event.direction);
+  const scored = points.filter((point) => point.state !== "collecting" && point.state !== "stale");
+  const eligibleHours = (SHADOW_EVALUATION_TO - SHADOW_EVALUATION_FROM) / HOUR_MS;
+  const abstainedHoursByReason: Record<string, number> = points.length ? {} : { unqualified: eligibleHours };
+  for (const { reason, state } of points) {
+    if (state !== "collecting" && state !== "stale") continue;
+    const abstention = reason === "paired" ? "insufficient-recent-pairs" : reason;
+    abstainedHoursByReason[abstention] = (abstainedHoursByReason[abstention] ?? 0) + 1;
+  }
+  return {
+    eligibleHours,
+    pairedHours: points.filter(({ reason }) => reason === "paired").length,
+    scoredHours: scored.length,
+    abstainedHoursByReason,
+    staleHours: points.filter(({ state }) => state === "stale").length,
+    candidateEpisodes: opened.length,
+    activeAtStart: carriedIn?.state === "candidate" || carriedIn?.state === "stale",
+    unmatchedEpisodes: opened.length - Number(Boolean(detection)),
+    resolvedEpisodes: points.filter(({ state }) => state === "resolved").length,
+    eventExpected: event !== null,
+    eventDetected: Boolean(detection),
+    wallClockDelayHours: detection && event ? (detection.decidedAt - event.from) / HOUR_MS : null,
+    usableDelayHours: detection && event ? scored.filter((point) => point.hour >= event.from && point.hour <= detection.hour).length : null,
+  };
+}
+
+function referenceReceipt() {
+  const fixtures = referenceReplayScenarios();
+  return {
+    purpose: "synthetic-temperature-reference-replay",
+    advisoryEligible: false,
+    algorithmVersion: REFERENCE_COMPARISON_VERSION,
+    fixtureVersion: "adaptive-reference-scenarios/v1",
+    datasetDigest: createHash("sha256").update(JSON.stringify(fixtures)).digest("hex"),
+    limitations: [
+      "Synthetic clock, sealed temperatures and context. Event labels describe offset changes, with no attribution to a faulty sensor.",
+      "All comparisons share the qualification and peer agreement gates. The fixed offset is the first-week median with a 0.7 C threshold.",
+      "The current Home Performance offset check runs on rolling 48-hour windows of the same admitted pairs. A new or reversed flag counts as an episode.",
+    ],
+    results: fixtures.map((fixture) => {
+      const replay = replayTemperatureReferences(fixture);
+      return {
+        scenario: fixture.id, peers: fixture.references.length, qualification: replay.qualification, fixedOffset: replay.fixedOffset,
+        learned: referenceMetrics(replay.learned, fixture.event),
+        fixed: referenceMetrics(replay.fixed, fixture.event),
+        currentOffsetCheck: referenceMetrics(replay.currentOffsetCheck, fixture.event),
+      };
+    }),
+  };
+}
+
+const receipt = referenceReplay ? referenceReceipt() : shadowReplay ? shadowReceipt() : qualifyClimate ? climateReceipt() : baselineReceipt;
 const serialized = `${JSON.stringify(receipt, null, 2)}\n`;
 if (args[1]) writeFileSync(resolve(args[1]), serialized, { flag: "wx" });
 process.stdout.write(serialized);

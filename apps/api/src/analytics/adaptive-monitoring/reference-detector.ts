@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import { maximum } from "@climate-twin/analytics-kernel";
 import type { AdaptiveEvidenceEpoch, AdaptiveEvidenceScope, AdaptiveHourlyEvidence } from "@climate-twin/contracts";
 import type { ClimateDatabase } from "../../db.js";
 import { yieldToEventLoop } from "../../timeseries/read-support.js";
@@ -8,7 +7,8 @@ import { AdaptiveClimateContext } from "./climate-context.js";
 import { ADAPTIVE_CAPTURE_HORIZON_MS, ADAPTIVE_HOUR_RETENTION_MS } from "./closed-hour.js";
 import { latestClosedQualificationWindow, evidenceByHour } from "./evidence.js";
 import {
-  assessReferenceDay, pairTemperatures, peersAgree, qualifyReferencePairs, REFERENCE_COMPARISON_VERSION, REFERENCE_DAY_HOURS,
+  assessReferenceDay, peersAgree, qualifyReferencePairs, referencePairFromEvidence, REFERENCE_COMPARISON_VERSION,
+  REFERENCE_DAY_HOURS, REFERENCE_PAIR_WAIT_MS,
   type ReferenceCalibration, type ReferenceDirection, type ReferencePair, type ReferenceQualification, type ReferenceState,
 } from "./reference-policy.js";
 
@@ -18,18 +18,7 @@ type RecordResult = ReferenceQualification & { references: string[] };
 type Artifact = { cutoff: number; recordedAt: number; result: RecordResult };
 type Decision = { target_hour: number; state: ReferenceState; direction: ReferenceDirection | null };
 type EvidenceMap = ReadonlyMap<number, AdaptiveHourlyEvidence>;
-const PAIR_WAIT_MS = 2 * HOUR_MS;
 const MAX_ASSESSMENTS_PER_PASS = 8;
-
-function makePair(series: EvidenceMap[], hour: number, knownAt: number): ReferencePair | null {
-  const points = series.map((member) => member.get(hour));
-  const target = points[0];
-  if (!target || !points.every((point) => point && point.availableAt <= knownAt)) return null;
-  return pairTemperatures({
-    hour, availableAt: maximum(points.map((point) => point!.availableAt))!,
-    target: target.value, references: points.slice(1).map((point) => point!.value),
-  });
-}
 
 export class AdaptiveReferenceDetector {
   readonly #context: AdaptiveClimateContext;
@@ -73,7 +62,8 @@ export class AdaptiveReferenceDetector {
     const pairs: ReferencePair[] = [];
     for (let hour = window.from; hour < window.to; hour += HOUR_MS) {
       signal.throwIfAborted();
-      const pair = makePair(series, hour, Math.min(window.to, hour + HOUR_MS + PAIR_WAIT_MS));
+      const pair = referencePairFromEvidence(series.map((member) => member.get(hour)),
+        hour, Math.min(window.to, hour + HOUR_MS + REFERENCE_PAIR_WAIT_MS));
       if (pair && !this.#context.forHour(epoch, { hour, knownAt: pair.availableAt })) pairs.push(pair);
       if ((hour - window.from) % (REFERENCE_DAY_HOURS * HOUR_MS) === 0) await yieldToEventLoop();
     }
@@ -120,8 +110,9 @@ export class AdaptiveReferenceDetector {
     const series = this.#series(members, { from, to });
     let previous = before;
     for (let hour = from; hour < to; hour += HOUR_MS) {
-      const pair = makePair(series, hour, Math.min(now, hour + HOUR_MS + PAIR_WAIT_MS));
-      if (!pair && now < hour + HOUR_MS + PAIR_WAIT_MS) break;
+      const pair = referencePairFromEvidence(series.map((member) => member.get(hour)),
+        hour, Math.min(now, hour + HOUR_MS + REFERENCE_PAIR_WAIT_MS));
+      if (!pair && now < hour + HOUR_MS + REFERENCE_PAIR_WAIT_MS) break;
       previous = this.#record(epoch, { hour, now, pair, calibration, previous });
     }
   }

@@ -1,7 +1,10 @@
 import { maximum, minimum } from "@climate-twin/analytics-kernel";
 import type { AnalyticsQueryResponse, AnalyticsSeries, HomePerformanceLimitation, HomePerformanceSensorHealth, HomePerformanceSensorIssue } from "@climate-twin/contracts";
-import { HOME_PERFORMANCE_ALGORITHM_VERSION, HomePerformanceInput, HomePerformanceResult, exposureResult, median, recoveryEvidenceBySensor, round } from "./model.js";
-import { definitionFor, energyResult, maintenanceResult, moistureRecoveryResult, openingEffectivenessResult, sampleMedian } from "./derive-support.js";
+import { HOME_PERFORMANCE_ALGORITHM_VERSION, HomePerformanceInput, HomePerformanceResult, exposureResult, recoveryEvidenceBySensor, round } from "./model.js";
+import {
+  changedSensorOffset, definitionFor, energyResult, maintenanceResult, moistureRecoveryResult, openingEffectivenessResult,
+  SENSOR_OFFSET_MIN_COVERAGE,
+} from "./derive-support.js";
 import { compareCodeUnits } from "../../text-order.js";
 
 export function sensorHealthResult(input: HomePerformanceInput): HomePerformanceSensorHealth {
@@ -50,31 +53,17 @@ export function sensorHealthResult(input: HomePerformanceInput): HomePerformance
           unit: definition?.unit ?? "",
         });
       }
-      if (item.summary.coverage < 0.75 || !["temperature", "humidity", "co2"].includes(item.measurementId)) continue;
+      if (item.summary.coverage < SENSOR_OFFSET_MIN_COVERAGE || !["temperature", "humidity", "co2"].includes(item.measurementId)) continue;
       const peers = series.filter((candidate) => (
         candidate.measurementId === item.measurementId
         && candidate.entityId !== sensor.id
-        && candidate.summary.coverage >= 0.75
+        && candidate.summary.coverage >= SENSOR_OFFSET_MIN_COVERAGE
       ));
       if (peers.length === 0) continue;
-      const ownFirst = sampleMedian(item.points, (time) => time < midpoint);
-      const ownSecond = sampleMedian(item.points, (time) => time >= midpoint);
-      const peerFirst = median(peers.flatMap((peer) => peer.points.flatMap((point) => {
-        const time = Date.parse(point.timestamp);
-        return point.value === null || !Number.isFinite(point.value) || !Number.isFinite(time) || time >= midpoint
-          ? []
-          : [point.value];
-      })));
-      const peerSecond = median(peers.flatMap((peer) => peer.points.flatMap((point) => {
-        const time = Date.parse(point.timestamp);
-        return point.value === null || !Number.isFinite(point.value) || !Number.isFinite(time) || time < midpoint
-          ? []
-          : [point.value];
-      })));
-      if (ownFirst === null || ownSecond === null || peerFirst === null || peerSecond === null) continue;
-      const changedOffset = (ownSecond - peerSecond) - (ownFirst - peerFirst);
-      const threshold = item.measurementId === "temperature" ? 1 : item.measurementId === "humidity" ? 5 : 150;
-      if (Math.abs(changedOffset) >= threshold) {
+      const changedOffset = changedSensorOffset({
+        target: item.points, peers: peers.flatMap((peer) => peer.points), midpoint, metric: item.measurementId,
+      });
+      if (changedOffset !== null) {
         issues.push({
           code: "changed-baseline",
           sensorId: sensor.id,

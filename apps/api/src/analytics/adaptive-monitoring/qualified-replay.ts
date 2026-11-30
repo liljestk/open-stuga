@@ -3,7 +3,7 @@ import { HOUR_MS, hourStart } from "../forecast/models.js";
 import type { ClimateContextGuard } from "./climate-context.js";
 import { qualifyAdaptiveClimateModel, type ClimateQualificationResult } from "./climate-qualification.js";
 import { CausalClimatePredictor, climateBaselines, outdoorHours, type AdaptiveOutdoorHour, type ClimateModelPolicy } from "./climate-prediction.js";
-import { contextGuardWindow } from "./context-window.js";
+import { knownContextGuard } from "./context-window.js";
 import { adaptiveQualificationWindow, evidenceByHour, type EvidencePolicy } from "./evidence.js";
 import { detectProspectiveDeparture, FROZEN_MODEL_LIFETIME_MS, initialDetectorState } from "./prospective-departure.js";
 import type { ResidualEvidence } from "./residual-policy.js";
@@ -39,13 +39,6 @@ interface ReplayPoint {
 const CAPTURE_OFFSET_MS = 2_000;
 type ReplayModel = ClimateModelPolicy | "persistence" | "seasonal";
 
-function targetContext(context: readonly ClimateContextGuard[], { hour, knownAt }: { hour: number; knownAt: number }) {
-  return context.find((event) => {
-    const { from, to } = contextGuardWindow(event.occurredAt);
-    return event.availableAt <= knownAt && hour >= from && hour < to;
-  });
-}
-
 function scoreReplayHour(input: {
   hour: number;
   now: number;
@@ -58,7 +51,7 @@ function scoreReplayHour(input: {
 }): ReplayPoint {
   const { hour, now, forecast, state, history, metric } = input;
   const target = input.target && input.target.availableAt <= now ? input.target : undefined;
-  const guard = target ? targetContext(input.context, { hour, knownAt: target.availableAt }) : undefined;
+  const guard = target ? knownContextGuard(input.context, { hour, knownAt: target.availableAt }) : undefined;
   const error = forecast && target ? target.value - forecast.value : null;
   const directionBefore = state.departure.direction;
   const decision = detectProspectiveDeparture({

@@ -91,6 +91,15 @@ eligible and scored hours, abstentions, matched and unmatched episodes, and
 usable and wall-clock delays per fixture. It is always ineligible for advisory
 promotion. Save optional output outside Git.
 
+Run `npm run evaluate:adaptive -- --reference-replay` for separate temperature
+reference evidence. It compares the qualified offset with a first-week fixed
+offset at a 0.7 C threshold and the existing Home Performance offset statistic
+on rolling 48-hour windows. All comparisons use the same paired hours, peer
+agreement and context guards. The held-out week covers higher and lower offset changes,
+shared temperature changes, a guard, peer disagreement, missing captures and
+late backfill. The receipt also records groups that fail qualification and
+episodes already active when the held-out week begins.
+
 Create meaningful tests for these new behaviours rather than mirroring helper
 implementations:
 
