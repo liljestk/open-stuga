@@ -122,6 +122,23 @@ fence applies at the original cutoff of a frozen forecast. The replay includes
 the previous input policy on the original fixtures for comparison. That
 fixture informed the fix and serves as a regression check.
 
+Run `npm run benchmark:adaptive -- --output PATH` from a source checkout for a
+synthetic resource rehearsal. It builds the API, then alternates off and
+shadow in fresh loopback API processes. Each run seeds 32 temperature
+streams and one approved reference group into its own disposable SQLite
+database. The workload drives the compiled qualification worker, HTTP
+measurement ingestion, signed-in foreground reads and the private Adaptive
+Home snapshot concurrently. It also measures a separate cancellation of a
+running shadow pass.
+
+The receipt reports peak process RSS above the matched off run, worker
+deadline and cancellation, overlapping Adaptive Home snapshot p95,
+ingestion throughput and foreground p95 regressions. Add `--require-pi`
+on an authorized Raspberry Pi 4 target to require a clean checkout, verified
+hardware identity, measured work and all specified budgets. Save `PATH`
+outside Git. Fixture passes are accelerated and the appliance's live archive,
+host pressure and prospective evidence remain separate acceptance inputs.
+
 The shadow receipt also evaluates a separate weather-driver candidate. It keeps
 the original indoor origin, fit and calibration and admits weather sealed by
 the later forecast issue only for projection from that origin. The candidate

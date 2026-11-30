@@ -331,6 +331,13 @@ complete causal evaluation matrix and verify performance on the target Pi.
 Use the private review UI to gather reviewed events from consenting Homes
 under the pilot's evidence and resource gates.
 
+The Adaptive Home benchmark provides a disposable, repeatable off/shadow
+comparison for the target Pi. It exercises the compiled worker during
+authenticated HTTP measurement ingestion and foreground reads. It reports
+actual overlap, qualified model counts, a cancellation probe and the measured
+resource gates. A local rehearsal verifies the harness and does not certify
+target Pi performance or the archive under real ingestion.
+
 Reuse the existing forecasters and reliability rules. Their six-hour forecast
 display gate is not a qualification gate for one-hour anomaly detection. Freeze
 selection policies before final holdout; test sensor reference comparisons

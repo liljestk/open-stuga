@@ -71,7 +71,8 @@
     "mcp:chatgpt": "npm run build:packages && npm run mcp:chatgpt --workspace @climate-twin/api",
     "tracking:simulate": "tsx apps/api/src/tracking/simulator.ts",
     "evaluate:adaptive": "tsx scripts/evaluate-adaptive-monitoring.ts",
-    "benchmark:home-performance": "node scripts/benchmark-home-performance.mjs"
+    "benchmark:home-performance": "node scripts/benchmark-home-performance.mjs",
+    "benchmark:adaptive": "npm run build:packages && npm run build -w @climate-twin/api && node scripts/benchmark-adaptive.mjs"
   },
   "engines": {
     "node": ">=22.13"
