@@ -61,9 +61,10 @@ Environment variables remain valid deployment overrides. An environment webhook 
 Ingestion commits to SQLite first. A reconciliation worker pages six telemetry families from that crash-safe outbox and UPSERTs them into TimescaleDB: measurements/readings, complete observed weather, electricity-price intervals with their contract-margin snapshot, door/window/vent state events, and every timestamped direct heat-pump observation. Each table has both a remote Timescale cursor and a local cursor stored inside SQLite. Reconciliation starts from the lower of the two; after a remote batch succeeds, it advances the remote cursor and only then the local cursor. A crash between those steps causes an idempotent replay rather than a gap, and a restored or rewound SQLite backup safely replays from its older local cursor even if TimescaleDB remembers a later position. A live wake-up path reduces normal archive latency, but checkpointed reconciliation remains the source of truth. SQLite history is compacted only after a stable pass and durable per-family acknowledgement.
 
 Stugu logical backups omit the archive generation row. When the API starts
-after a logical restore, the archive creates a new generation and the API clears
-cached daily findings calculated against the previous archive. The scheduled
-worker recalculates them when enabled.
+after a logical restore, the archive creates a new generation. On adoption the
+API invalidates cached daily findings, derived Analytics results and pending
+work, and advances the history revision. The scheduled workers can rebuild the
+results against the restored archive.
 
 Raw-history APIs, MCP, forecasting, energy/thermal analytics, recovery workers, daily findings, and experimental spatial inference share `HybridTelemetryReader` rather than copying historical data between subsystems. It merges the SQLite outbox/current tail with matching Timescale rows by natural key, deterministically orders and bounds results, and filters synthetic `mock`/`replay` rows in real-data mode. Exact local duplicates win; opening snapshots choose the newest state across both stores. If a requested range predates the bounded local cache and TimeDB cannot answer, the read fails closed instead of silently returning a shortened series.
 
@@ -474,6 +475,33 @@ Before treating the set as recoverable:
 The SQLite snapshot includes its local archive cursors and stable archive source identity. It can therefore be paired with a later copy of the same Timescale archive: the worker starts from the lower local/remote cursor and safely replays rows through natural-key UPSERTs. This protects against checkpoint gaps; it cannot recreate telemetry absent from both restored stores, so backup frequency still defines the recovery point.
 
 The manifest includes the restore sequence, but restoration is intentionally not automatic. Dumps preserve owner metadata: first bootstrap a separate empty target with matching PostgreSQL/TimescaleDB versions and the same recorded `stuga_admin`/`stuga_app` roles. Run the manifest's guarded `preRestoreSql`; it refuses a non-empty telemetry schema, removes only the empty bootstrap schema, and then calls `timescaledb_pre_restore()`. Restore serially with the recorded command. Do not add `--no-owner` and do not use parallel `-j` jobs. After `timescaledb_post_restore()` and `ANALYZE`, run the included fail-closed ownership validator; it checks the telemetry schema and relations, raw chunks, continuous-aggregate views, materialization hypertables, and their chunks are still owned by the least-privilege application role. Only then perform API/history checks and allow reconciliation. The backup CLI itself performs catalog inspection, not a live restore. The initial 2026-07-18 local cutover dump was additionally restored into a fresh network-isolated TimescaleDB 2.28.3/PostgreSQL 17 volume; row counts/ranges, rollups, ownership, and application-role reads passed before the temporary target was removed. Every later recovery point still needs its own scheduled restore drill. Never test by overwriting the only live volume, and never use `docker compose down -v` when the volumes contain the only copy of data.
+
+### Physical or third-party Timescale restores
+
+A physical restore can preserve both the archive UUID and PostgreSQL timeline.
+Keep the API stopped and connect to the isolated restored database. Verify the
+database and endpoint with `\conninfo`, then read its marker:
+
+```sql
+SELECT generation FROM telemetry.stugu_archive_generation WHERE id = 1;
+```
+
+If that row exists, render the guarded rotation SQL using the database name and
+UUID from the restored target. Substitute the configured telemetry schema.
+Keep the generated file outside the repository.
+
+```powershell
+node scripts/stugu-backup/restore-archive-generation.mjs <restored-db> <archive-uuid> telemetry |
+  Set-Content -Encoding utf8 <private-directory>/archive-restore-fence.sql
+psql -X -v ON_ERROR_STOP=1 -f <private-directory>/archive-restore-fence.sql
+```
+
+Run `psql` with libpq settings for the isolated restored target. The generator
+prints SQL and makes no connection. The SQL checks the database name, requires
+recovery to have finished, and only rotates the expected UUID. Record the
+returned UUID and complete the ownership and history checks before starting
+the API. A Stugu logical dump normally has no marker row and creates one at
+startup. Pair the archive with the corresponding SQLite recovery point.
 
 ## Capacity and routine operations
 

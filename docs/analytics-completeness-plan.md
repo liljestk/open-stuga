@@ -65,15 +65,18 @@ receive a fresh evaluation on the next worker run after upgrade.
 
 Stugu logical archive backups omit the archive generation row. On startup
 after a restore, the archive creates a fresh generation. SQLite discards daily
-findings tied to the old generation and fences in-progress calculations.
-Restarting with the same archive preserves existing findings.
+findings and derived Analytics results tied to the old generation, fences
+in-progress calculations, and advances the telemetry history revision.
+Restarting with the same archive preserves existing results.
 
 Scheduled CSV runs bind the data mode at the start of the query. A transition
 before handoff requires a fresh run. NAS requests carry the mode and the
 worker routes them to the same separate demo and live folders used by cloud
 delivery. A job already handed off may finish in its assigned folder.
 Legacy queued NAS requests require a fresh run because their mode is unknown.
-Direct Timescale restore still needs an independent lineage check.
+Physical or third-party Timescale restores can preserve the archive generation
+and require an explicit guarded rotation on the isolated restore target before
+the API restarts. The appliance restore drill remains open.
 
 SQLite now records immutable mode for new local measurements, legacy
 readings, and outdoor temperatures. The additive migration leaves older rows

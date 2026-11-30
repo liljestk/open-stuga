@@ -81,6 +81,52 @@ function heatPumpState(observedAt: string, power: boolean): HeatPumpState {
 const fakeTelemetryReader = {} as HybridTelemetryReader;
 
 describe("durable derived analytics coordinator", () => {
+  it("clears saved results and fences a running fit when the archive is replaced", async () => {
+    const db = database(":memory:");
+    try {
+      db.adoptTelemetryArchiveGeneration("archive-before-restore");
+      const now = new Date("2026-08-08T12:00:00.000Z");
+      const input = { kind: "thermal-isolation", houseId: "home-a", dataMode: "demo", windowDays: 7 } as const;
+      let started!: () => void;
+      let release!: () => void;
+      const running = new Promise<void>((resolve) => { started = resolve; });
+      const resume = new Promise<void>((resolve) => { release = resolve; });
+      const compute = vi.fn(async () => result(now.toISOString())).mockImplementationOnce(async () => result(now.toISOString()))
+        .mockImplementationOnce(async () => {
+          started();
+          await resume;
+          return result(now.toISOString());
+        });
+      const coordinator = new DerivedAnalyticsCoordinator(db, fakeTelemetryReader, new AnalyticsWorkLimiter({ maxConcurrent: 1 }),
+        { now: () => now, compute });
+      coordinator.refresh(input);
+      await coordinator.drainOnce();
+      expect(coordinator.read(input).artifact).not.toBeNull();
+      const revision = db.telemetryHistoryRevision();
+      db.adoptTelemetryArchiveGeneration("archive-before-restore");
+      expect(db.telemetryHistoryRevision()).toBe(revision);
+      expect(coordinator.read(input).artifact).not.toBeNull();
+
+      coordinator.refresh(input);
+      const calculating = coordinator.drainOnce();
+      await running;
+      try {
+        db.adoptTelemetryArchiveGeneration("archive-after-restore");
+        expect(db.telemetryHistoryRevision()).toBe(revision + 1);
+        expect(coordinator.read(input)).toMatchObject({ artifact: null, job: null });
+      } finally {
+        release();
+        await calculating;
+      }
+      expect(coordinator.snapshot()).toEqual({ pending: 0, running: 0, artifacts: 0 });
+      coordinator.refresh(input);
+      expect(await coordinator.drainOnce()).toBe(true);
+      expect(coordinator.read(input).artifact).not.toBeNull();
+    } finally {
+      db.close();
+    }
+  });
+
   it("falls back to immutable last-good when newer artifact rows are corrupt or oversized", async () => {
     const db = database(":memory:");
     const now = new Date("2026-08-08T12:00:00.000Z");

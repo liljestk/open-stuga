@@ -15,6 +15,7 @@ type MeasurementRecording = { dataMode: DataMode | null; recordedAt: string | nu
 
 declare module "../core.js" {
   interface DatabaseInternals {
+    adoptTelemetryArchiveGeneration(archiveGeneration: string): void;
     telemetryArchiveSourceId(): string;
     telemetryArchiveCheckpoint(table: TelemetryArchiveTable): number;
     saveTelemetryArchiveCheckpoint(table: TelemetryArchiveTable, rowId: number): void;
@@ -43,6 +44,7 @@ declare module "../core.js" {
   }
 
   interface ClimateDatabaseCore {
+    adoptTelemetryArchiveGeneration(archiveGeneration: string): void;
     telemetryArchiveSourceId(): string;
     telemetryArchiveCheckpoint(table: TelemetryArchiveTable): number;
     saveTelemetryArchiveCheckpoint(table: TelemetryArchiveTable, rowId: number): void;
@@ -67,6 +69,20 @@ declare module "../core.js" {
 }
 
 registerDatabaseMethods({
+  adoptTelemetryArchiveGeneration(archiveGeneration: string): void {
+    this.immediateTransaction(() => {
+      // Retain the original metadata key for existing SQLite databases.
+      const result = this.db.prepare(`INSERT INTO metadata(key, value) VALUES ('daily_findings_archive_generation', ?)
+        ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE metadata.value <> excluded.value`).run(archiveGeneration);
+      if (Number(result.changes) === 0) return;
+      this.db.exec(`DELETE FROM analytics_daily_findings;
+        UPDATE daily_findings_evidence SET revision = revision + 1, published_revision = NULL;
+        DELETE FROM derived_analytics_artifacts;
+        DELETE FROM derived_analytics_jobs;
+        UPDATE derived_analytics_global_revision SET revision = revision + 1 WHERE id = 1;
+        UPDATE telemetry_history_revision SET revision = revision + 1 WHERE id = 1;`);
+    });
+  },
   /** Stable identity used only to checkpoint this SQLite telemetry buffer. */
   telemetryArchiveSourceId(): string {
       const key = "telemetry_archive_source_id";

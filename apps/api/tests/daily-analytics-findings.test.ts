@@ -223,13 +223,13 @@ describe("daily analytics findings", () => {
 
   it("refreshes stored findings when an archive changes even without new SQLite telemetry", async () => {
     const worker = runtime.dailyAnalyticsFindings;
-    runtime.database.adoptDailyFindingsArchiveGeneration("first-archive");
+    runtime.database.adoptTelemetryArchiveGeneration("first-archive");
     expect((await worker.runOnce()).generated).toBe(2);
-    runtime.database.adoptDailyFindingsArchiveGeneration("first-archive");
+    runtime.database.adoptTelemetryArchiveGeneration("first-archive");
     expect((await worker.runOnce()).skipped).toBe(2);
 
     const pending = vi.spyOn(runtime.telemetryReader, "measurementCoverage").mockImplementationOnce(async () => {
-      runtime.database.adoptDailyFindingsArchiveGeneration("restored-archive");
+      runtime.database.adoptTelemetryArchiveGeneration("restored-archive");
       return { records: [], complete: true, archiveState: "not-configured" };
     });
     const interrupted = await worker.runOnce({ force: true });

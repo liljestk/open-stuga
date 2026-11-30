@@ -12,7 +12,7 @@ function fixtures(overrides: Partial<Record<string, unknown>> = {}) {
     telemetryArchiveCheckpoint: () => 0,
     saveTelemetryArchiveCheckpoint: () => undefined,
     telemetryArchiveStateToken: () => "stable",
-    adoptDailyFindingsArchiveGeneration: vi.fn(),
+    adoptTelemetryArchiveGeneration: vi.fn(),
     isRealDataMode: () => false,
     realDataModeActivatedAt: () => null,
     measurementArchiveRecording: () => null,
@@ -77,7 +77,7 @@ describe("TelemetryArchiveWorker", () => {
 
     expect(archiveStore.upsertMeasurementSamples).toHaveBeenCalledOnce();
     expect(archiveStore.saveArchiveCheckpoint).toHaveBeenCalledWith("sqlite-source", "measurement_samples", 1);
-    expect(database.adoptDailyFindingsArchiveGeneration).toHaveBeenCalledExactlyOnceWith("archive-test");
+    expect(database.adoptTelemetryArchiveGeneration).toHaveBeenCalledExactlyOnceWith("archive-test");
     expect(worker.status()).toMatchObject({ phase: "ready", caughtUp: true, timescaleAvailable: true });
     await worker.stop();
   });
