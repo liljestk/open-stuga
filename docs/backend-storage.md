@@ -422,14 +422,17 @@ archive. Analytics query and coverage requests check the SQLite keys and the
 configured archive's measurement identity before reading. An unavailable or
 unprepared store returns `ANALYTICS_VERIFIED_STORAGE_UNREADY`. The query,
 coverage and corresponding MCP tools accept only verified rows for the
-requested mode. Uncovered aggregate days can use verified raw rows.
+requested mode. Uncovered aggregate days can use verified raw rows. Manual
+CSV and Excel downloads use the query route. Scheduled CSV runs apply the
+same verified scope and fail before NAS or cloud handoff if storage is
+unprepared or the archive read is incomplete.
 
 With the same staging data, restart using
 `ANALYTICS_MEASUREMENT_LINEAGE=compatibility` to rehearse returning to
 compatibility reads. Record the expected difference where older history has
-unknown lineage. The setting defaults to `compatibility`. It affects the
-Analytics query and coverage paths. Treat full appliance cutover, exports,
-model calibration, and archive recovery as separate checks in the rehearsal.
+unknown lineage. The setting defaults to `compatibility`. Treat appliance
+cutover, model calibration, and archive recovery as separate checks in the
+rehearsal.
 
 ## Backup and restore
 

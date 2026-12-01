@@ -128,6 +128,7 @@ export function createTelemetryServices(context: CoreDataServices) {
   const scheduledDataExports = new ScheduledDataExportService({
       database: context.database,
       telemetryReader,
+      measurementStorage: { config, timeseries },
       destinations: context.exportDestinations,
       people: context.localAuth,
       dataOperations: context.dataOperations,

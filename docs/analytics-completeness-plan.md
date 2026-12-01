@@ -189,6 +189,10 @@ the corresponding MCP tools into verified reads with
 keys and the configured archive's current key before any cached response or
 query is used. Analytics hides data and export actions while that preflight
 fails. Restoring the default compatibility setting requires an API restart.
+Manual exports inherit the Analytics query mode. Scheduled CSV exports apply
+the same storage check and keep the mode captured at run start. A failed
+verified archive read stops delivery instead of sending a partial file to
+the NAS or cloud destination.
 
 Still to implement:
 

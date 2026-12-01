@@ -32,6 +32,7 @@ import type {
 import type { ClimateDatabase } from "./db.js";
 import type { DataOperationsService } from "./data-operations.js";
 import { executeAnalyticsQuery } from "./analytics/query/execute.js";
+import { analyticsMeasurementReadOptions, type AnalyticsMeasurementStorage } from "./analytics/query/measurement-lineage.js";
 import type { HybridTelemetryReader } from "./timeseries/read-facade.js";
 import type { ExportDestinationService } from "./export-destinations/service.js";
 import type { LocalAuthStore } from "./local-auth.js";
@@ -75,6 +76,7 @@ type ScheduleDestinations = Pick<ExportDestinationService, "selectedFor" | "read
 interface ScheduledDataExportServiceOptions {
   database: ClimateDatabase;
   telemetryReader: HybridTelemetryReader;
+  measurementStorage?: Omit<AnalyticsMeasurementStorage, "database">;
   /** Each schedule follows its owner's choice of destination. */
   destinations: ScheduleDestinations;
   /** Who owns a schedule; an owner who was removed leaves it without one. */
@@ -115,6 +117,11 @@ export class ScheduledDataExportError extends HttpError {
     super(status, code, message);
     this.name = "ScheduledDataExportError";
   }
+}
+
+function verifiedExportStorageUnavailable(): ScheduledDataExportError {
+  return new ScheduledDataExportError(503, "SCHEDULED_EXPORT_VERIFIED_STORAGE_UNREADY",
+    "Verified export storage is unavailable. Check the prepared stores and archive connection, then run the export again.");
 }
 
 function stringArray(value: string): string[] {
@@ -351,6 +358,7 @@ export class ScheduledDataExportService {
   readonly #errorLog: FailureLog | null;
   readonly #database: ClimateDatabase;
   readonly #telemetryReader: HybridTelemetryReader;
+  readonly #measurementStorage: AnalyticsMeasurementStorage | null;
   readonly #destinations: ScheduleDestinations;
   readonly #people: Pick<LocalAuthStore, "member">;
   readonly #dataOperations: Pick<DataOperationsService, "audit">;
@@ -363,6 +371,7 @@ export class ScheduledDataExportService {
     this.#errorLog = options.systemErrorLog ?? null;
     this.#database = options.database;
     this.#telemetryReader = options.telemetryReader;
+    this.#measurementStorage = options.measurementStorage ? { ...options.measurementStorage, database: options.database } : null;
     this.#destinations = options.destinations;
     this.#people = options.people;
     this.#dataOperations = options.dataOperations;
@@ -577,6 +586,17 @@ export class ScheduledDataExportService {
     }
   }
 
+  async #exportReadOptions(dataMode: DataMode) {
+    if (!this.#measurementStorage) return {};
+    try {
+      return await analyticsMeasurementReadOptions(this.#measurementStorage);
+    } catch (error) {
+      this.#requireExportDataMode(dataMode);
+      if (error instanceof HttpError && error.code === "ANALYTICS_VERIFIED_STORAGE_UNREADY") throw verifiedExportStorageUnavailable();
+      throw error;
+    }
+  }
+
   async #prepareCsv({ schedule, houseName, timeZone, runId, endedAt, dataMode }: ExportRun): Promise<PreparedExport> {
     const sensorsById = new Map(this.#database.listSensors(schedule.houseId).filter((sensor) => sensor.enabled)
       .map((sensor) => [sensor.id, sensor]));
@@ -586,6 +606,7 @@ export class ScheduledDataExportService {
     if (definitions.some((definition) => !definition?.enabled)) throw new Error("One or more selected measurements are no longer available");
     const end = endedAt.toISOString();
     const start = new Date(endedAt.getTime() - periodMilliseconds(schedule.period)).toISOString();
+    const readOptions = await this.#exportReadOptions(dataMode);
     const response = await executeAnalyticsQuery({
       request: {
         apiVersion: "1.0",
@@ -605,10 +626,15 @@ export class ScheduledDataExportService {
       telemetryReader: this.#telemetryReader,
       generatedAt: endedAt.toISOString(),
       sourcePointLimit: MAX_EXPORT_SOURCE_POINTS,
+      ...readOptions,
     }).catch((error: unknown) => {
       this.#requireExportDataMode(dataMode);
       throw error;
     });
+    if (readOptions.lineage === "verified" && response.provenance.some(({ archiveState }) => archiveState === "failed" || archiveState === "not-ready")) {
+      this.#requireExportDataMode(dataMode);
+      throw verifiedExportStorageUnavailable();
+    }
     const csv = scheduledDataExportCsv(response, definitions as MeasurementDefinition[], timeZone);
     if (Buffer.byteLength(csv, "utf8") > MAX_EXPORT_BYTES) {
       throw new Error("The scheduled export exceeds the 64 MiB export limit");
