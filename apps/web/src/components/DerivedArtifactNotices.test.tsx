@@ -120,6 +120,16 @@ describe("DerivedArtifactNotices", () => {
     expect(screen.getByRole("status")).toHaveTextContent("A home owner can start it");
   });
 
+  it("labels the saved fallback as older evidence when no current job exists", () => {
+    render(<I18nProvider><DerivedArtifactNotices
+      status={{ ...durable("idle", true), stale: true }}
+      hasResult
+      canRefresh
+    /></I18nProvider>);
+    expect(screen.getByRole("status")).toHaveTextContent("Based on older readings");
+    expect(screen.queryByText("No saved analysis yet")).toBeNull();
+  });
+
   it("shows one notice for a failed refresh, never also claiming newer evidence is being prepared", () => {
     render(<I18nProvider><DerivedArtifactNotices
       status={{ ...durable("failed", true, "HVAC_EVIDENCE_INSUFFICIENT"), stale: true }}

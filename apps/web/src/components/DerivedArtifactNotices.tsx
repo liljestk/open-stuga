@@ -65,7 +65,9 @@ export function derivedNoticeCopy(
   hasResult: boolean,
   canRefresh: boolean,
 ): DerivedNoticeCopy | null {
-  if (status.state === "idle") return { tone: "info", title: "derived.idleTitle", body: [canRefresh ? "derived.idle" : "derived.idleReadOnly"] };
+  if (status.state === "idle" && !hasResult) {
+    return { tone: "info", title: "derived.idleTitle", body: [canRefresh ? "derived.idle" : "derived.idleReadOnly"] };
+  }
   if (status.state === "queued" || status.state === "refreshing") {
     return { tone: "progress", title: `derived.${status.state}`, body: [hasResult ? "derived.keepsResult" : "derived.firstResult"] };
   }

@@ -47,6 +47,7 @@ export interface LegacyReadingRow extends QueryResultRow {
 }
 
 export interface OutdoorTemperatureRow extends QueryResultRow {
+  data_mode?: DataMode | null;
   house_id: string;
   location_key: string;
   observed_at: string | Date;

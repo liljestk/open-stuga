@@ -263,7 +263,7 @@ export class DerivedAnalyticsStore {
     const safeLimit = Math.min(256, Math.max(1, Math.trunc(limit)));
     const rows = this.#db.prepare(`
       SELECT * FROM derived_analytics_jobs
-      WHERE data_mode = ? AND measurement_lineage = CASE WHEN kind = 'home-performance' THEN 'compatibility' ELSE ? END
+      WHERE data_mode = ? AND measurement_lineage = ?
         AND ${CLAIMABLE_JOB_SQL}
       ORDER BY requested_at ASC, identity_key ASC
       LIMIT ?
@@ -282,7 +282,7 @@ export class DerivedAnalyticsStore {
       const row = this.#db.prepare(`
         SELECT * FROM derived_analytics_jobs
         WHERE identity_key = ? AND data_mode = ?
-          AND measurement_lineage = CASE WHEN kind = 'home-performance' THEN 'compatibility' ELSE ? END
+          AND measurement_lineage = ?
           AND ${CLAIMABLE_JOB_SQL}
       `).get(identityKey, dataMode, this.#measurementLineage, now, now) as unknown as JobRow | undefined;
       if (!row) {

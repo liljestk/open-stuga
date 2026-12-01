@@ -94,7 +94,7 @@ export function createToolHandlers(runtime: McpRuntime): Record<string, ToolHand
     ),
     get_house_opening_states: (args) => houseOpeningStates(runtime, args),
     get_opening_activity: (args) => openingActivity(runtime, args),
-    get_home_performance: (args) => homePerformance(runtime, args),
+    get_home_performance: (args, signal) => homePerformance(runtime, args, signal),
     get_home_monitoring: (args) => homeMonitoring(runtime, args),
     compare_calendar_periods: (args, signal) => calendarComparison(runtime, args, signal),
     get_house_electricity_price: (args) => houseElectricityPrice(runtime, args),

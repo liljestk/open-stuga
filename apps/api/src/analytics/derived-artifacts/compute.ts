@@ -101,7 +101,7 @@ export function derivedIdentity(input: {
   const cutoff = lastCompleteDayCutoff(input.now, house.timezone);
   const algorithmVersion = (input.algorithmVersions ?? DERIVED_ANALYTICS_ALGORITHM_VERSIONS)[input.kind];
   const evidenceVersion = derivedEvidenceVersion(input.database, input.houseId, input.kind);
-  const measurementLineage = input.kind === "home-performance" ? "compatibility" : input.measurementLineage ?? "compatibility";
+  const measurementLineage = input.measurementLineage ?? "compatibility";
   const identityKey = digest({
     identitySchema: "derived-artifact-v2",
     kind: input.kind,
@@ -159,6 +159,7 @@ export class DerivedAnalyticsComputer {
         telemetryReader: this.#telemetryReader,
         heatPumpConnectionIds: this.#heatPumpConnectionIds(house.id),
         evaluatedAt: job.cutoff,
+        lineage: job.measurementLineage,
         ...withSignal(signal),
       });
     }

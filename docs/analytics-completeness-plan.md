@@ -204,7 +204,10 @@ thermal isolation and moisture response worker use that scope for indoor
 calibration in staging. Isolation and moisture comparison also scope the
 history used to select sensors. Saved comparison results, pending jobs and
 the last-good fallback are scoped by lineage so compatibility data stays
-available for rollback. Home performance still uses compatibility evidence.
+available for rollback. Home Performance uses the same durable separation
+and verified reads for climate, recovery, energy meters and outdoor history
+in its saved HTTP results and live MCP tool. Configured opening events and
+operator maintenance records retain their existing evidence rules.
 
 Still to implement:
 

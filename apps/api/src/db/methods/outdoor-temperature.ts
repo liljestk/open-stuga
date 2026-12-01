@@ -5,12 +5,35 @@ import { ClimateDataValidationError } from "../support/validation-errors.js";
 import { outdoorLocationKey } from "../support/outdoor-location.js";
 import { outdoorTemperatureFromRow } from "../support/row-mappers.js";
 import { registerDatabaseMethods } from "../core.js";
+import type { DatabaseSync } from "node:sqlite";
+import type { OutdoorTemperatureHistoryQuery } from "../../timeseries/types.js";
+
+type VerifiedOutdoorHistoryQuery = OutdoorTemperatureHistoryQuery & {
+  dataMode: NonNullable<OutdoorTemperatureHistoryQuery["dataMode"]>;
+};
+
+function outdoorHistory(db: DatabaseSync, {
+  houseId, locationKey, from, to, limit = 20_000, dataMode,
+}: OutdoorTemperatureHistoryQuery): OutdoorTemperatureSample[] {
+  const rows = db.prepare(`SELECT house_id, location_key, timestamp, temperature_c, source, fetched_at,
+    station_id, station_name, conditions_json FROM (
+      SELECT rowid, house_id, location_key, timestamp, temperature_c, source, fetched_at, station_id, station_name,
+        conditions_json
+      FROM outdoor_temperature_samples
+      WHERE house_id = ? AND location_key = ? AND timestamp >= ? AND timestamp <= ?
+        ${dataMode === undefined ? "" : "AND data_mode = ?"}
+      ORDER BY timestamp DESC, rowid DESC LIMIT ?
+    ) ORDER BY timestamp ASC, rowid ASC`)
+    .all(houseId, locationKey, from, to, ...(dataMode === undefined ? [] : [dataMode]), limit) as unknown as OutdoorTemperatureRow[];
+  return rows.map(outdoorTemperatureFromRow);
+}
 
 declare module "../core.js" {
   interface DatabaseInternals {
     upsertOutdoorTemperatureSample(sample: OutdoorTemperatureSample, options?: { deferDerivedInvalidation?: boolean }): OutdoorTemperatureSample;
     upsertCurrentOutdoorTemperatureSample(sample: OutdoorTemperatureSample, options?: { deferDerivedInvalidation?: boolean }): OutdoorTemperatureSample;
     outdoorTemperatureHistory(houseId: string, locationKey: string, from: string, to: string, limit?: number): OutdoorTemperatureSample[];
+    verifiedOutdoorTemperatureHistory(query: VerifiedOutdoorHistoryQuery): OutdoorTemperatureSample[];
     outdoorTemperatureGaps(houseId: string, locationKey: string, provider: WeatherProviderName, from: string, to: string, minimumGapMs: number, limit?: number): HistoricalTelemetryGap[];
     latestOutdoorTemperatureTimestamp(houseId: string, locationKey: string, provider: WeatherProviderName): string | null;
   }
@@ -19,6 +42,7 @@ declare module "../core.js" {
     upsertOutdoorTemperatureSample(sample: OutdoorTemperatureSample, options?: { deferDerivedInvalidation?: boolean }): OutdoorTemperatureSample;
     upsertCurrentOutdoorTemperatureSample(sample: OutdoorTemperatureSample, options?: { deferDerivedInvalidation?: boolean }): OutdoorTemperatureSample;
     outdoorTemperatureHistory(houseId: string, locationKey: string, from: string, to: string, limit?: number): OutdoorTemperatureSample[];
+    verifiedOutdoorTemperatureHistory(query: VerifiedOutdoorHistoryQuery): OutdoorTemperatureSample[];
     outdoorTemperatureGaps(houseId: string, locationKey: string, provider: WeatherProviderName, from: string, to: string, minimumGapMs: number, limit?: number): HistoricalTelemetryGap[];
     latestOutdoorTemperatureTimestamp(houseId: string, locationKey: string, provider: WeatherProviderName): string | null;
   }
@@ -91,16 +115,10 @@ registerDatabaseMethods({
       limit = 20_000,
     ): OutdoorTemperatureSample[] {
       if (!this.getHouse(houseId)) return [];
-      const rows = this.db.prepare(`SELECT house_id, location_key, timestamp, temperature_c, source, fetched_at,
-        station_id, station_name, conditions_json FROM (
-          SELECT rowid, house_id, location_key, timestamp, temperature_c, source, fetched_at, station_id, station_name,
-            conditions_json
-          FROM outdoor_temperature_samples
-          WHERE house_id = ? AND location_key = ? AND timestamp >= ? AND timestamp <= ?
-          ORDER BY timestamp DESC, rowid DESC LIMIT ?
-        ) ORDER BY timestamp ASC, rowid ASC`)
-        .all(houseId, locationKey, from, to, limit) as unknown as OutdoorTemperatureRow[];
-      return rows.map(outdoorTemperatureFromRow);
+      return outdoorHistory(this.db, { houseId, locationKey, from, to, limit });
+    },
+  verifiedOutdoorTemperatureHistory(query: VerifiedOutdoorHistoryQuery): OutdoorTemperatureSample[] {
+      return this.getHouse(query.houseId) ? outdoorHistory(this.db, query) : [];
     },
   outdoorTemperatureGaps(
       houseId: string,

@@ -1,4 +1,4 @@
-import { ANALYTICS_AGGREGATIONS, type AnalyticsAggregation, type AnalyticsSampleQuality, type CalendarComparisonRequest } from "@climate-twin/contracts";
+import { ANALYTICS_AGGREGATIONS, withSignal, type AnalyticsAggregation, type AnalyticsSampleQuality, type CalendarComparisonRequest } from "@climate-twin/contracts";
 import { requireMcpHouse, requireMcpHouseSensor } from "./validation.js";
 import { outdoorLocationKey } from "../db.js";
 import { DAILY_ANALYTICS_ALGORITHM_VERSION } from "../daily-analytics-findings.js";
@@ -109,20 +109,23 @@ function monitoringContext(runtime: McpRuntime, evaluatedAt: string) {
   };
 }
 
-export async function homePerformance(runtime: McpRuntime, args: Record<string, unknown>) {
+export async function homePerformance(runtime: McpRuntime, args: Record<string, unknown>, signal?: AbortSignal) {
   const { config, database, telemetryReader } = runtime;
   const house = requireMcpHouse(database, requiredToolString(args, "houseId"));
   const evaluatedAt = new Date().toISOString();
-  return getHomePerformance({
+  const dataMode = database.isRealDataMode() ? "live" : "demo";
+  return runtime.analyticsWorkLimiter.run("home-performance", async () => getHomePerformance({
     house,
     sensors: database.listSensors(house.id).filter((sensor) => sensor.enabled),
     definitions: database.listMeasurementDefinitions(false),
-    dataMode: database.isRealDataMode() ? "live" : "demo",
+    dataMode,
     database,
     telemetryReader,
     heatPumpConnectionIds: configuredHeatPumpConnectionIds(config.greeConnections, house.id),
     evaluatedAt,
-  });
+    ...await analyticsMeasurementReadOptions(runtime, signal),
+    ...withSignal(signal),
+  }), signal);
 }
 
 export async function homeMonitoring(runtime: McpRuntime, args: Record<string, unknown>) {

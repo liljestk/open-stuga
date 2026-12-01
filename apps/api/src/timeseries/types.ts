@@ -374,6 +374,7 @@ export interface OutdoorTemperatureHistoryQuery extends QueryControl {
   from: string;
   to: string;
   limit?: number;
+  dataMode?: DataMode;
 }
 
 export interface ElectricityPriceHistoryQuery extends QueryControl {

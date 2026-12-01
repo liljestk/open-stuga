@@ -438,6 +438,13 @@ rest of the window. A data-mode change during calibration discards the
 result. Saved thermal comparison jobs and results keep separate lineage
 identities so each setting can resume its own work after a restart.
 
+Home Performance applies the verified setting to indoor climate, recovery
+and meter queries and to the outdoor temperature used for recovery and
+heating degree-hours. SQLite and Timescale filter outdoor observations
+before applying the history limit. Saved Home Performance results and jobs
+use separate lineage identities. If one evidence source is incomplete,
+the result can show the other available evidence with a warning.
+
 With the same staging data, restart using
 `ANALYTICS_MEASUREMENT_LINEAGE=compatibility` to rehearse returning to
 compatibility reads. Record the expected difference where older history has

@@ -41,6 +41,7 @@ export function outdoorTemperatureFromRow(row: OutdoorTemperatureRow): OutdoorTe
     stationId: row.station_id,
     stationName: row.station_name,
     metadata: row.metadata,
+    ...(row.data_mode === undefined ? {} : { dataMode: row.data_mode }),
   };
 }
 

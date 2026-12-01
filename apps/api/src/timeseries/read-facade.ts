@@ -125,6 +125,7 @@ export interface LocalTelemetryReader {
     to: string,
     limit?: number,
   ): OutdoorTemperatureSample[];
+  verifiedOutdoorTemperatureHistory?(query: OutdoorTemperatureHistoryQuery & { dataMode: DataMode }): OutdoorTemperatureSample[];
   listPropertyElectricityPrices(propertyId: string, from: string, to: string): PropertyElectricityPricePoint[];
   getPropertyElectricityTariff(propertyId: string): PropertyElectricityTariff | null;
   propertyElectricityTimeZone(propertyId: string): string;
@@ -736,23 +737,38 @@ export class HybridTelemetryReader {
     query: OutdoorTemperatureHistoryQuery,
   ): Promise<HybridTelemetryReadResult<OutdoorTemperatureSample>> {
     const limit = positiveLimit(query.limit, DEFAULT_HISTORY_LIMIT, MAX_HISTORY_LIMIT);
-    return this.#read({
+    const { dataMode } = query;
+    this.#assertReadDataMode(dataMode);
+    const result = await this.#read({
       family: "outdoor-temperature",
       from: query.from,
       to: query.to,
       limit,
-      local: () => this.#local.outdoorTemperatureHistory(
+      local: () => dataMode === undefined ? this.#local.outdoorTemperatureHistory(
         query.houseId,
         query.locationKey,
         query.from,
         query.to,
         limit,
-      ),
+      ) : this.#verifiedOutdoorTemperatureHistory({ ...query, dataMode, limit }),
       signal: query.signal,
-      archiveRead: async () => (await this.#archive!.outdoorTemperatureHistory({ ...query, limit })).map(archivedOutdoor),
+      archiveRead: async () => {
+        const records = await this.#archive!.outdoorTemperatureHistory({ ...query, limit });
+        if (dataMode !== undefined && records.some((row) => row.dataMode !== dataMode)) {
+          throw new Error("Archive returned outdoor temperatures without the requested verified data mode");
+        }
+        return records.map(archivedOutdoor);
+      },
       key: outdoorKey,
       compare: compareOutdoor,
     });
+    this.#assertReadDataMode(dataMode);
+    return result;
+  }
+
+  #verifiedOutdoorTemperatureHistory(query: OutdoorTemperatureHistoryQuery & { dataMode: DataMode }): OutdoorTemperatureSample[] {
+    if (!this.#local.verifiedOutdoorTemperatureHistory) throw new Error("Mode-scoped local outdoor history is unavailable");
+    return this.#local.verifiedOutdoorTemperatureHistory(query);
   }
 
   async electricityPriceHistory(

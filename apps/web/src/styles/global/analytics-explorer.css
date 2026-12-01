@@ -163,6 +163,7 @@
   .analytics-page-heading, .daily-findings-header, .analytics-continuity-panel .panel-header, .analytics-evidence-panel .panel-header, .isolation-panel-header { align-items: stretch; flex-direction: column; }
   .home-performance-header { align-items: stretch; flex-direction: column; }
   .home-performance-header .performance-state { align-self: flex-start; }
+  .home-performance-header .isolation-controls { justify-content: flex-start; }
   .home-performance-summary, .performance-checks { grid-template-columns: minmax(0, 1fr); }
   .home-performance-summary > div { border-right: 0; border-bottom: 1px solid var(--line); }
   .home-performance-summary > div:last-child { border-bottom: 0; }

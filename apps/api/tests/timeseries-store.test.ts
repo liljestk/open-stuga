@@ -188,6 +188,17 @@ describe("TimeseriesStore", () => {
         .rejects.toThrow("Verified archive telemetry mode and source are immutable");
       await expect(database.exec("UPDATE telemetry.outdoor_temperature_samples SET source = 'api'"))
         .rejects.toThrow("Verified archive telemetry mode and source are immutable");
+      await store.upsertOutdoorTemperatureSamples([
+        { ...outdoor, source: "api", temperatureC: 7, dataMode: "live" },
+        { ...outdoor, source: "api", timestamp: TO, temperatureC: -20 },
+      ]);
+      const forecastBoundary = { houseId: outdoor.houseId, locationKey: outdoor.locationKey, from: FROM, to: TO, limit: 1 };
+      expect(await store.outdoorTemperatureHistory(forecastBoundary))
+        .toMatchObject([{ timestamp: TO, temperatureC: -20 }]);
+      expect(await store.outdoorTemperatureHistory({ ...forecastBoundary, dataMode: "live" }))
+        .toMatchObject([{ timestamp: FROM, temperatureC: 7, dataMode: "live" }]);
+      expect(await store.outdoorTemperatureHistory({ ...forecastBoundary, dataMode: "demo" }))
+        .toMatchObject([{ timestamp: FROM, temperatureC: 6, dataMode: "demo" }]);
       const correctionRecordedAt = "2024-01-02T00:15:00.000Z";
       expect(await store.upsertMeasurementSamples([{
         ...measurement, value: 23, dataMode: "live", recordedAt: correctionRecordedAt,
