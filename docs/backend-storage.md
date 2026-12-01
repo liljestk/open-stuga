@@ -418,11 +418,12 @@ cutover and rollback rehearsal.
 
 Start the staging API with `ANALYTICS_MEASUREMENT_LINEAGE=verified`. Use the
 prepared SQLite copy and, when Timescale is enabled, the prepared staging
-archive. Analytics query and coverage requests check the SQLite keys and the
+archive. Analytics query, coverage and calendar comparison requests check the SQLite keys and the
 configured archive's measurement identity before reading. An unavailable or
-unprepared store returns `ANALYTICS_VERIFIED_STORAGE_UNREADY`. The query,
-coverage and corresponding MCP tools accept only verified rows for the
-requested mode. Uncovered aggregate days can use verified raw rows. Manual
+unprepared store returns `ANALYTICS_VERIFIED_STORAGE_UNREADY`. These requests
+and their MCP tools accept only verified rows for the requested mode. Calendar
+comparison uses verified rows to determine available periods and calculate
+their summaries. Uncovered aggregate days can use verified raw rows. Manual
 CSV and Excel downloads use the query route. Scheduled CSV runs apply the
 same verified scope and fail before NAS or cloud handoff if storage is
 unprepared or the archive read is incomplete.

@@ -28,6 +28,8 @@ import { getOpeningActivity } from "./opening-activity/service.js";
 import type { DerivedAnalyticsCoordinator } from "./derived-artifacts/coordinator.js";
 import { registerHomeMonitoringRoutes } from "./home-monitoring/routes.js";
 import { registerAnalyticsQueryRoutes, type AnalyticsQueryRouteContext } from "./query/routes.js";
+import { requireAnalyticsDataMode } from "./data-mode.js";
+import { analyticsMeasurementReadOptions } from "./query/measurement-lineage.js";
 import { registerAnalyticsDiagnosticsRoutes, type AnalyticsDiagnosticsRouteContext } from "./diagnostics/routes.js";
 import { registerForecastRoutes, type ForecastRouteContext } from "./forecast/routes.js";
 import { registerThermalAnalyticsRoutes, type ThermalAnalyticsRouteContext } from "./thermal-routes.js";
@@ -307,14 +309,7 @@ export function registerAnalyticsRoutes(context: AnalyticsRouteContext): () => v
   });
   context.app.post(`${context.v2Prefix}/analytics/calendar-comparison`, async (request, response) => {
     const input = calendarComparisonRequest(request.body);
-    const activeDataMode = context.database.isRealDataMode() ? "live" : "demo";
-    if (input.dataMode !== activeDataMode) {
-      throw new HttpError(
-        409,
-        "ANALYTICS_DATA_MODE_MISMATCH",
-        `This local database is in ${activeDataMode} mode; cross-mode analytics queries are not allowed`,
-      );
-    }
+    requireAnalyticsDataMode(context.database, input.dataMode);
     const house = context.database.getHouse(input.houseId);
     const access = context.visibility(response);
     if (!house || !access.house(house.id)) {
@@ -352,17 +347,21 @@ export function registerAnalyticsRoutes(context: AnalyticsRouteContext): () => v
       );
     }
     const startedAt = performance.now();
-    const result = await context.analyticsWorkLimiter.run(
+    const result = await withResponseSignal(response, (signal) => context.analyticsWorkLimiter.run(
       "calendar-comparison",
-      () => compareCalendarPeriods({
+      async () => compareCalendarPeriods({
         request: input,
         house,
         sensors,
         definition,
         telemetryReader: context.telemetryReader,
         evaluatedAt: new Date().toISOString(),
+        signal,
+        ...await analyticsMeasurementReadOptions(context, signal),
       }),
-    );
+      signal,
+    ));
+    requireAnalyticsDataMode(context.database, input.dataMode);
     response.setHeader("cache-control", "no-store");
     response.setHeader(
       "server-timing",

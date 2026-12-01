@@ -76,7 +76,7 @@ export const homeAnalyticsPaths = {
         "404": { description: "The Home, sensor, or measurement is unavailable" },
         "409": { description: "Requested dataMode does not match the local database mode" },
         "422": { description: "The aggregation or selected period is unavailable" },
-        "503": { description: "Complete telemetry history is temporarily unavailable" },
+        "503": { description: "Complete telemetry history or prepared verified measurement storage is unavailable" },
       },
     },
   },

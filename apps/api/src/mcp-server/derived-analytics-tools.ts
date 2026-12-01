@@ -5,6 +5,8 @@ import { DAILY_ANALYTICS_ALGORITHM_VERSION } from "../daily-analytics-findings.j
 import { configuredHeatPumpConnectionIds } from "../analytics/heat-pump-evidence.js";
 import type { McpRuntime } from "./runtime.js";
 import { compareCalendarPeriods } from "../analytics/calendar-comparison/service.js";
+import { analyticsMeasurementReadOptions } from "../analytics/query/measurement-lineage.js";
+import { requireAnalyticsDataMode } from "../analytics/data-mode.js";
 import { getHomePerformance } from "../analytics/home-performance/service.js";
 import { getHomeMonitoringCollection, getHomeMonitoringDetail, loadHomeMonitoringHistory } from "../analytics/home-monitoring/service.js";
 import { objectArguments, optionalToolString, requiredToolString } from "./arguments.js";
@@ -151,7 +153,7 @@ export async function homeMonitoring(runtime: McpRuntime, args: Record<string, u
   );
 }
 
-export async function calendarComparison(runtime: McpRuntime, args: Record<string, unknown>) {
+export async function calendarComparison(runtime: McpRuntime, args: Record<string, unknown>, signal?: AbortSignal) {
   const { database, telemetryReader } = runtime;
   const house = requireMcpHouse(database, requiredToolString(args, "houseId"));
   const sensorIds = stringList(args.sensorIds, "sensorIds", 50);
@@ -201,14 +203,18 @@ export async function calendarComparison(runtime: McpRuntime, args: Record<strin
       include: includedQualities as AnalyticsSampleQuality[],
     },
   };
-  return compareCalendarPeriods({
+  const result = await runtime.analyticsWorkLimiter.run("calendar-comparison", async () => compareCalendarPeriods({
     request,
     house,
     sensors,
     definition,
     telemetryReader,
     evaluatedAt: new Date().toISOString(),
-  });
+    ...await analyticsMeasurementReadOptions(runtime, signal),
+    ...(signal ? { signal } : {}),
+  }), signal);
+  requireAnalyticsDataMode(database, request.dataMode);
+  return result;
 }
 
 export const derivedAnalyticsToolDefinitions = [

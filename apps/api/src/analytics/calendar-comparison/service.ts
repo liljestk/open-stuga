@@ -42,6 +42,7 @@ export interface CalendarComparisonServiceInput {
   definition: MeasurementDefinition;
   telemetryReader: HybridTelemetryReader;
   evaluatedAt: string;
+  lineage?: "verified";
   signal?: AbortSignal;
 }
 
@@ -325,11 +326,15 @@ function alignSummaries(
 export async function compareCalendarPeriods(
   input: CalendarComparisonServiceInput,
 ): Promise<CalendarComparisonResponse> {
+  const { dataMode } = input.request;
+  input.telemetryReader.requireAnalyticsDataMode(dataMode);
   const coverage = await input.telemetryReader.measurementCoverage({
     sensorIds: input.sensors.map((sensor) => sensor.id),
     metrics: [input.definition.id],
+    ...(input.lineage === "verified" ? { dataMode } : {}),
     ...withSignal(input.signal),
   });
+  input.telemetryReader.requireAnalyticsDataMode(dataMode);
   if (!coverage.complete) {
     // `merged` with incomplete coverage is an internal reader failure, not
     // evidence that a shortened calendar comparison is safe.
@@ -369,9 +374,11 @@ export async function compareCalendarPeriods(
       definitions: [input.definition],
       telemetryReader: input.telemetryReader,
       generatedAt: input.evaluatedAt,
+      ...(input.lineage ? { lineage: input.lineage } : {}),
       ...withSignal(input.signal),
     })
   )));
+  input.telemetryReader.requireAnalyticsDataMode(dataMode);
   const state = archiveState(coverage, responses);
   const derived = alignSummaries(selectedPeriods.flatMap((period, index) => (
     periodSeries(input, period, responses[index]!)

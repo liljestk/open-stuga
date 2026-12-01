@@ -183,12 +183,15 @@ filter lineage before selecting a predecessor or exact-end counter reading.
 Mixed-lineage fixtures verify agreement between archive rollups and raw
 fallback. Production Analytics still uses compatibility reads pending cutover.
 
-The staging API can opt the normal Analytics query and coverage routes and
+The staging API can opt the Analytics query, coverage and calendar comparison routes and
 the corresponding MCP tools into verified reads with
 `ANALYTICS_MEASUREMENT_LINEAGE=verified`. A preflight checks the actual SQLite
 keys and the configured archive's current key before any cached response or
 query is used. Analytics hides data and export actions while that preflight
-fails. Restoring the default compatibility setting requires an API restart.
+fails. Calendar comparison applies verified scope to both available periods and
+their summaries. It preserves the period selection if storage preparation fails
+and shows the storage error with a refresh action. Restoring the default
+compatibility setting requires an API restart.
 Manual exports inherit the Analytics query mode. Scheduled CSV exports apply
 the same storage check and keep the mode captured at run start. A failed
 verified archive read stops delivery instead of sending a partial file to
