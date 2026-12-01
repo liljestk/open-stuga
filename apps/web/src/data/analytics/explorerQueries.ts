@@ -3,13 +3,14 @@ import { useQuery } from "@tanstack/react-query";
 import type {
   AnalyticsQueryRequest,
   AnalyticsQueryResponse,
+  DataMode,
   HomeElectricityPricePoint,
   MeasurementForecastEvaluation,
   OutdoorTemperatureSample,
   Sensor,
   SensorDataGap,
 } from "@climate-twin/contracts";
-import { api } from "../../api";
+import { api, ApiRequestError } from "../../api";
 import type { MeasurementForecasts } from "../../measurements";
 import { queryClient } from "../queryClient";
 import { queryKeys } from "../queryKeys";
@@ -84,6 +85,7 @@ export function useExplorerContextQuery(input: {
  */
 export function useExplorerAnalyticsQuery(input: {
   houseId: string;
+  dataMode: DataMode;
   retentionIdentity: string;
   request: () => AnalyticsQueryRequest;
   requestId: string;
@@ -101,9 +103,18 @@ export function useExplorerAnalyticsQuery(input: {
   }, queryClient);
   useCancelInactiveQuery(queryKey, input.enabled);
   const retained = useRef<{ identity: string; data: AnalyticsQueryResponse } | null>(null);
-  if (query.data && !query.isPlaceholderData) retained.current = { identity: input.retentionIdentity, data: query.data };
-  const data = query.data ?? (retained.current?.identity === input.retentionIdentity ? retained.current.data : undefined);
-  return { query, data };
+  const rejectedMode = useRef<DataMode | null>(null);
+  if (query.error instanceof ApiRequestError && query.error.code === "ANALYTICS_DATA_MODE_MISMATCH") {
+    rejectedMode.current = input.dataMode;
+    retained.current = null;
+  }
+  const modeConflict = rejectedMode.current === input.dataMode;
+  if (!modeConflict && query.data && !query.isPlaceholderData) {
+    retained.current = { identity: input.retentionIdentity, data: query.data };
+  }
+  const data = modeConflict ? undefined
+    : query.data ?? (retained.current?.identity === input.retentionIdentity ? retained.current.data : undefined);
+  return { query, data, modeConflict };
 }
 
 /** At most two optional forecasts in flight, started only once the observed batch has arrived. */

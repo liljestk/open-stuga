@@ -5,6 +5,7 @@ import { LruTtlCache, type CacheStats } from "../../cache.js";
 import type { ClimateDatabase } from "../../db.js";
 import { SYSTEM_VERSION } from "../../version.js";
 import { derivedEvidenceVersion } from "../derived-artifacts/compute.js";
+import { requireAnalyticsDataMode } from "../data-mode.js";
 
 export const ANALYTICS_QUERY_CACHE_KEY_VERSION = "analytics-query-v2";
 
@@ -73,14 +74,22 @@ export class AnalyticsQueryCache {
     compute: (signal: AbortSignal) => Promise<AnalyticsQueryResponse>,
     signal?: AbortSignal,
   ): Promise<AnalyticsQueryResponse> {
+    const mode = input.request.dataMode;
+    requireAnalyticsDataMode(this.database, mode);
     const key = this.key(input);
     const hit = this.#cache.has(key);
     const closed = Date.parse(input.request.range.end) <= this.now() - CLOSED_AFTER_MS;
-    const response = await this.#cache.getOrLoad(key, compute, {
+    const response = await this.#cache.getOrLoad(key, async (loadSignal) => {
+      requireAnalyticsDataMode(this.database, mode);
+      const computed = await compute(loadSignal);
+      requireAnalyticsDataMode(this.database, mode);
+      return computed;
+    }, {
       ttlMs: closed ? CLOSED_TTL_MS : OPEN_TTL_MS,
       serveStale: false,
       ...withSignal(signal),
     });
+    requireAnalyticsDataMode(this.database, mode);
     if (response.provenance.some((item) => item.archiveState === "failed" || item.archiveState === "not-ready")) {
       this.#cache.invalidate(key);
     }

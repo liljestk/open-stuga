@@ -108,6 +108,53 @@ describe("analytics query cache", () => {
     resolution: "1h", aggregation: "default", requestId,
   });
 
+  it.each(["query", "coverage"] as const)("discards an in-flight %s across demo-to-live activation", async (operation) => {
+    runtime = createApi({ config: loadConfig({ NODE_ENV: "test", DATABASE_PATH: ":memory:" }), startBackground: false });
+    const { database, telemetryReader, app } = runtime;
+    const house = database.getHouse("house-main")!;
+    const sensor = database.createSensor({ houseId: house.id, floorId: house.floors[0]!.id, name: "Reading room thermometer",
+      room: "Reading room", model: "Fixture", x: 1, y: 1, z: 1, enabled: true, tags: [] });
+    const from = Date.now() - DAY;
+    const to = from + 3_600_000;
+    const timestamp = new Date(from + 60_000).toISOString();
+    const reading = { sensorId: sensor.id, metric: "temperature", canonicalUnit: "°C", quality: "good" as const };
+    database.insertMeasurementSamples([{ ...reading, value: 26, source: "mock", timestamp }]);
+    let obtained!: () => void;
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => { obtained = resolve; });
+    const pause = new Promise<void>((resolve) => { release = resolve; });
+    const hold = async <T>(result: T): Promise<T> => {
+      obtained();
+      await pause;
+      return result;
+    };
+    if (operation === "coverage") {
+      const read = telemetryReader.measurementCoverage.bind(telemetryReader);
+      vi.spyOn(telemetryReader, "measurementCoverage").mockImplementationOnce(async (input) => hold(await read(input)));
+    } else {
+      const read = telemetryReader.measurementWindow.bind(telemetryReader);
+      vi.spyOn(telemetryReader, "measurementWindow").mockImplementationOnce(async (input) => hold(await read(input)));
+    }
+    const send = (mode: "demo" | "live") => {
+      const { range: _range, aggregation: _aggregation, resolution: _resolution, ...scope } = query(sensor.id, mode, from, to, mode);
+      return request(app).post(`/api/v2/analytics/${operation}`).send(operation === "coverage" ? scope
+        : { ...query(sensor.id, mode, from, to, mode), resolution: "raw" });
+    };
+    const oldResponse = send("demo").then((result) => result);
+    try {
+      await Promise.race([pending, oldResponse.then((completed) => { throw new Error(`Read finished before the fixture pause (${completed.status})`); })]);
+      database.activateRealDataMode();
+      database.insertMeasurementSamples([{ ...reading, value: 21, source: "api", timestamp }]);
+    } finally {
+      release();
+    }
+    expect(await oldResponse).toMatchObject({ status: 409, body: { error: { code: "ANALYTICS_DATA_MODE_MISMATCH" } } });
+    const live = await send("live").expect(200);
+    expect(live.body.dataMode).toBe("live");
+    if (operation === "coverage") expect(live.body.range.start).toBe(timestamp);
+    else expect(live.body.series[0].points.map(({ value }: { value: number }) => value)).toEqual([21]);
+  });
+
   it("serves a repeated query from the cache and recomputes after late history arrives", async () => {
     runtime = createApi({ config: loadConfig({ NODE_ENV: "test", DATABASE_PATH: ":memory:" }), startBackground: false });
     const database = runtime.database as ClimateDatabase;

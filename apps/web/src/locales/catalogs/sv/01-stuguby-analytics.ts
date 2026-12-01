@@ -500,6 +500,7 @@ export const svPart1 = {
   "analytics.tpLinkImportTitle": "Saknas TP-Link-historik?",
   "analytics.tpLinkImportHelp": "Öppna sensorn i Tapo och välj Historik → Visa alla → Hämta (1 minuts intervall). Öppna sedan Sensorer → Importera historik och välj sensorn.",
   "analytics.queryFailed": "Evidensfrågan kunde inte slutföras.",
+  "analytics.modeChanged": "Dataläget har ändrats. Läs in Stugu igen för att se aktuella data.",
   "analytics.evidenceEyebrow": "Deterministisk evidens",
   "analytics.evidenceTitle": "Sammanfattning och källdata",
   "analytics.evidenceDescription": "Den lokala analystjänsten beräknar statistik med täckningsgrad. Saknade intervall förblir saknade.",

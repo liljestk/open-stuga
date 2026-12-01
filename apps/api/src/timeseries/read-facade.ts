@@ -62,7 +62,7 @@ import { readMeasurementAnalyticsRollup, type HybridMeasurementAnalyticsRollupRe
 import { readCostAggregate } from "./read-energy-cost.js";
 import { withTariffPrice } from "../electricity/tariff-cost.js";
 import { readPowerProfile, type LocalPowerProfileQuery, type PowerProfile } from "./read-power-profile.js";
-import { HttpError } from "../http-error.js";
+import { requireAnalyticsDataMode } from "../analytics/data-mode.js";
 
 export { bucketLegacyReadings, bucketMeasurementSamples };
 export { IncompleteTelemetryHistoryError, isLocalTelemetryHistoryComplete } from "./read-support.js";
@@ -867,11 +867,11 @@ export class HybridTelemetryReader {
   }
 
   #assertReadDataMode(dataMode: DataMode | undefined): void {
-    if (dataMode === undefined) return;
-    const activeMode = this.#local.isRealDataMode() ? "live" : "demo";
-    if (dataMode !== activeMode) {
-      throw new HttpError(409, "ANALYTICS_DATA_MODE_MISMATCH", `This local database is in ${activeMode} mode`);
-    }
+    if (dataMode !== undefined) this.requireAnalyticsDataMode(dataMode);
+  }
+
+  requireAnalyticsDataMode(dataMode: DataMode): void {
+    requireAnalyticsDataMode(this.#local, dataMode);
   }
 
   async #read<T extends { source: string }>(input: {

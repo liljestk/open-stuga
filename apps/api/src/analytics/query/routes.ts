@@ -2,7 +2,6 @@ import { withResponseSignal } from "../../app/response-signal.js";
 import type express from "express";
 import { parseAnalyticsCoverageRequest, parseAnalyticsQueryRequest } from "./analytics-query.js";
 import {
-  analyticsCoverageResponse,
   analyticsQueryDefinitions,
   requireAnalyticsCoverageMeasurements,
   resolveAnalyticsScopeSensors,
@@ -14,7 +13,8 @@ import {
 import type { AnalyticsWorkLimiter } from "../work-limiter.js";
 import { AnalyticsQueryCache } from "./cache.js";
 import { queryLatencyOperation } from "../diagnostics/latency.js";
-import { executeAnalyticsQuery } from "./execute.js";
+import { executeAnalyticsCoverage, executeAnalyticsQuery } from "./execute.js";
+import { requireAnalyticsDataMode } from "../data-mode.js";
 
 export interface AnalyticsQueryRouteContext {
   app: express.Express;
@@ -38,19 +38,16 @@ export function registerAnalyticsQueryRoutes(context: AnalyticsQueryRouteContext
     const startedAt = performance.now();
     const coverage = await withResponseSignal(response, (signal) => context.analyticsWorkLimiter.run(
       "analytics-coverage",
-      () => context.telemetryReader.measurementCoverage({
-        sensorIds: sensors.map((sensor) => sensor.id),
-        metrics: coverageRequest.measurementIds,
-        signal,
-      }),
+      () => executeAnalyticsCoverage({ request: coverageRequest, sensors, telemetryReader: context.telemetryReader, signal }),
       signal,
     ));
+    requireAnalyticsDataMode(context.database, coverageRequest.dataMode);
     response.setHeader("cache-control", "no-store");
     response.setHeader(
       "server-timing",
       `analytics-coverage;dur=${(performance.now() - startedAt).toFixed(1)}`,
     );
-    response.json(analyticsCoverageResponse(coverageRequest, sensors, coverage));
+    response.json(coverage);
   });
   context.app.post(`${context.v2Prefix}/analytics/query`, async (request, response) => {
     const analyticsRequest = parseAnalyticsQueryRequest(request.body);
@@ -77,6 +74,7 @@ export function registerAnalyticsQueryRoutes(context: AnalyticsQueryRouteContext
       ),
       signal,
     ));
+    requireAnalyticsDataMode(context.database, analyticsRequest.dataMode);
     response.setHeader("cache-control", "no-store");
     response.setHeader("x-stugu-cache", result.cache.hit ? "hit" : "miss");
     context.database.recordAnalyticsLatency({

@@ -1,5 +1,7 @@
 import { withSignal } from "@climate-twin/contracts";
 import type {
+  AnalyticsCoverageRequest,
+  AnalyticsCoverageResponse,
   AnalyticsQueryRequest,
   AnalyticsQueryResponse,
   MeasurementDefinition,
@@ -16,8 +18,21 @@ import {
 } from "./rollup-plan.js";
 import type { HybridTelemetryReader } from "../../timeseries/read-facade.js";
 import { mapWithConcurrency } from "../../timeseries/read-support.js";
+import { analyticsCoverageResponse } from "./scope.js";
 
 const DEFAULT_SOURCE_POINT_LIMIT = 250_000;
+
+export async function executeAnalyticsCoverage(input: {
+  request: AnalyticsCoverageRequest; sensors: readonly Sensor[]; telemetryReader: HybridTelemetryReader; signal?: AbortSignal;
+}): Promise<AnalyticsCoverageResponse> {
+  const { request, sensors, telemetryReader, signal } = input;
+  telemetryReader.requireAnalyticsDataMode(request.dataMode);
+  const coverage = await telemetryReader.measurementCoverage({
+    sensorIds: sensors.map((sensor) => sensor.id), metrics: request.measurementIds, ...withSignal(signal),
+  });
+  telemetryReader.requireAnalyticsDataMode(request.dataMode);
+  return analyticsCoverageResponse(request, sensors, coverage);
+}
 
 export interface ExecuteAnalyticsQueryInput {
   request: AnalyticsQueryRequest;
@@ -34,6 +49,7 @@ export interface ExecuteAnalyticsQueryInput {
 export async function executeAnalyticsQuery(
   input: ExecuteAnalyticsQueryInput,
 ): Promise<AnalyticsQueryResponse> {
+  input.telemetryReader.requireAnalyticsDataMode(input.request.dataMode);
   const entities = input.sensors.map((sensor) => ({ id: sensor.id, label: sensor.name }));
   const rollupPlan = planAnalyticsRollup({
     request: input.request,
@@ -49,6 +65,7 @@ export async function executeAnalyticsQuery(
       ...(summary ? { summary } : {}),
       ...withSignal(input.signal),
     });
+    input.telemetryReader.requireAnalyticsDataMode(input.request.dataMode);
     if (rollup) {
       return buildAnalyticsResponseFromRollup({
         request: input.request,
@@ -75,6 +92,7 @@ export async function executeAnalyticsQuery(
       ...withSignal(input.signal),
     }),
   );
+  input.telemetryReader.requireAnalyticsDataMode(input.request.dataMode);
   const read = await input.telemetryReader.measurementWindow({
     sensorIds: input.sensors.map((sensor) => sensor.id),
     metrics: input.definitions.map((definition) => definition.id),
@@ -83,6 +101,7 @@ export async function executeAnalyticsQuery(
     limit: sourcePointLimit,
     ...withSignal(input.signal),
   });
+  input.telemetryReader.requireAnalyticsDataMode(input.request.dataMode);
   if (read.records.length >= sourcePointLimit) {
     throw new AnalyticsQueryError(
       422,
@@ -90,7 +109,7 @@ export async function executeAnalyticsQuery(
       `The source window reached the ${sourcePointLimit}-point limit`,
     );
   }
-  return buildAnalyticsResponse({
+  const response = await buildAnalyticsResponse({
     request: input.request,
     samples: read.records,
     ...(input.expectedIntervalSeconds ? { expectedIntervalSeconds: input.expectedIntervalSeconds } : {}),
@@ -102,4 +121,6 @@ export async function executeAnalyticsQuery(
       : read.provenance.archiveState,
     generatedAt: input.generatedAt,
   });
+  input.telemetryReader.requireAnalyticsDataMode(input.request.dataMode);
+  return response;
 }

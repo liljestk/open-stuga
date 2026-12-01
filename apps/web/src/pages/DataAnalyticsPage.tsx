@@ -52,7 +52,7 @@ import {
 } from "./DataAnalyticsPage/explorerState";
 import { analyticsCsv, downloadText } from "./DataAnalyticsPage/analyticsExport";
 import { useExplorerAnalyticsQuery, useExplorerContextQuery, useExplorerForecastsQuery } from "../data/analytics/explorerQueries";
-import { RefreshButton } from "../components/RefreshButton";
+import { AnalyticsPageFrame } from "./DataAnalyticsPage/AnalyticsPageFrame";
 import { AdaptiveHomePanel } from "./DataAnalyticsPage/AdaptiveHomePanel";
 
 interface DataAnalyticsPageProps {
@@ -298,8 +298,9 @@ export function DataAnalyticsPage(props: Readonly<DataAnalyticsPageProps>) {
 
   const { from: fromMs } = explorerWindow({ absoluteRange, now, range });
   const analyticsEnabled = analyticsNeeded && props.dataMode !== "unknown" && Boolean(selectedDefinition) && selectedSensors.length > 0;
-  const { query: analyticsQuery, data: analyticsData } = useExplorerAnalyticsQuery({
+  const { query: analyticsQuery, data: analyticsData, modeConflict } = useExplorerAnalyticsQuery({
     houseId: props.house.id,
+    dataMode: analyticsDataMode,
     retentionIdentity: analyticsRetentionIdentity,
     requestId: analyticsRequestId,
     enabled: analyticsEnabled,
@@ -407,12 +408,7 @@ export function DataAnalyticsPage(props: Readonly<DataAnalyticsPageProps>) {
   const visibleGapCount = continuityRows.filter((row) => row.state !== "complete").length;
 
   return (
-    <>
-      <header className="page-heading analytics-page-heading">
-        <div><span className="eyebrow"><ChartLine size={14} aria-hidden="true" />{t("analytics.eyebrow")}</span><h1>{t("analytics.title")}</h1><p>{t("analytics.description")}</p></div>
-        <RefreshButton onClick={refresh} busy={loading || analyticsLoading} />
-      </header>
-
+    <AnalyticsPageFrame modeConflict={modeConflict} refresh={refresh} refreshing={loading || analyticsLoading}>
       <DailyAnalyticsFindings
         house={props.house}
         definitions={props.state.measurementDefinitions}
@@ -640,6 +636,6 @@ export function DataAnalyticsPage(props: Readonly<DataAnalyticsPageProps>) {
 
         {!props.readOnly && <AnalyticsHealthPanel house={props.house} definitions={definitions} />}
       </div>
-    </>
+    </AnalyticsPageFrame>
   );
 }

@@ -409,7 +409,7 @@ node scripts/migrate-telemetry-to-timescale.mjs --canonical-aggregate-days 2026-
 Preparation refreshes one day at a time and skips days already certified
 against the current archive generation and write history. Rerun the same
 range after a cancellation or late correction. `--verify-only` exits nonzero
-unless all requested days have current certificates and all three canonical
+unless all requested days have current certificates and all four canonical
 continuous aggregates are present. These checks cover only the requested
 staging range. Keep production reads on the existing archive through the
 cutover and rollback rehearsal.

@@ -165,10 +165,17 @@ subquery, its view, and a self-join of the measurement hypertable.
 The staging migration CLI prepares canonical aggregates one closed UTC day
 at a time and skips already certified days. Read-only verification checks
 the requested date range against current archive and deletion generations
-and requires the three canonical continuous aggregates. A TimescaleDB
+and requires the four canonical continuous aggregates. A TimescaleDB
 2.28.3 staging rehearsal certified two days, kept a verified and unclassified
 key collision to one observation, and rebuilt the day invalidated by a late
 correction. Full cutover and rollback evidence remains open.
+
+Analytics checks the active mode when work is admitted, when source reads
+finish, before a query enters the cache, and before HTTP and MCP responses
+are returned. An in-flight demo query or coverage read is rejected if live
+activation wins the race. The explorer clears demo results and their export
+actions on this conflict. Reloading keeps the selected scope and requests
+live data.
 
 Still to implement:
 

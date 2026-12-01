@@ -571,6 +571,12 @@ export class ScheduledDataExportService {
     return this.#database.isRealDataMode() ? "live" : "demo";
   }
 
+  #requireExportDataMode(dataMode: DataMode): void {
+    if (dataMode !== this.#activeDataMode()) {
+      throw new ScheduledDataExportError(409, "SCHEDULED_EXPORT_MODE_CHANGED", "The data mode changed during export. Run the export again.");
+    }
+  }
+
   async #prepareCsv({ schedule, houseName, timeZone, runId, endedAt, dataMode }: ExportRun): Promise<PreparedExport> {
     const sensorsById = new Map(this.#database.listSensors(schedule.houseId).filter((sensor) => sensor.enabled)
       .map((sensor) => [sensor.id, sensor]));
@@ -599,6 +605,9 @@ export class ScheduledDataExportService {
       telemetryReader: this.#telemetryReader,
       generatedAt: endedAt.toISOString(),
       sourcePointLimit: MAX_EXPORT_SOURCE_POINTS,
+    }).catch((error: unknown) => {
+      this.#requireExportDataMode(dataMode);
+      throw error;
     });
     const csv = scheduledDataExportCsv(response, definitions as MeasurementDefinition[], timeZone);
     if (Buffer.byteLength(csv, "utf8") > MAX_EXPORT_BYTES) {
@@ -613,9 +622,7 @@ export class ScheduledDataExportService {
   }
 
   async #send(destination: ExportDestinationKind, run: ExportRun, prepared: PreparedExport): Promise<void> {
-    if (run.dataMode !== this.#activeDataMode()) {
-      throw new ScheduledDataExportError(409, "SCHEDULED_EXPORT_MODE_CHANGED", "The data mode changed during export. Run the export again.");
-    }
+    this.#requireExportDataMode(run.dataMode);
     if (destination === "nas") {
       this.#handOffToNasWorker(run, prepared);
       return;
