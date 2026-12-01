@@ -1,5 +1,6 @@
 import { DEFAULT_ELECTRICITY_PRICE_ENDPOINT } from "@climate-twin/contracts";
 import { CORE_SCHEMA_SQL } from "../migrations/core-schema.js";
+import { migrateDerivedMeasurementLineage } from "../migrations/derived-analytics-schema.js";
 import { DEFAULT_PROPERTY_ID } from "../support/domain-limits.js";
 import { registerDatabaseMethods } from "../core.js";
 
@@ -18,6 +19,7 @@ declare module "../core.js" {
 registerDatabaseMethods({
   migrateCoreAndResourceSchema(): void {
       this.db.exec(CORE_SCHEMA_SQL);
+      migrateDerivedMeasurementLineage(this.db);
       const recentSourceMetricsSeeded = this.db.prepare(
         "SELECT 1 FROM metadata WHERE key = 'sensor_source_metrics_recent_samples_v1'",
       ).get();

@@ -1,3 +1,5 @@
+import type { DatabaseSync } from "node:sqlite";
+
 export const DERIVED_ANALYTICS_SCHEMA_SQL = `
   CREATE TABLE IF NOT EXISTS derived_analytics_evidence_revisions (
     house_id TEXT PRIMARY KEY REFERENCES houses(id) ON DELETE CASCADE,
@@ -102,3 +104,12 @@ export const DERIVED_ANALYTICS_SCHEMA_SQL = `
   CREATE INDEX IF NOT EXISTS derived_analytics_job_claim
     ON derived_analytics_jobs (status, next_attempt_at, requested_at);
 `;
+export function migrateDerivedMeasurementLineage(db: DatabaseSync): void {
+  for (const table of ["derived_analytics_jobs", "derived_analytics_artifacts"]) {
+    const column = db.prepare("SELECT 1 FROM pragma_table_info(?) WHERE name = 'measurement_lineage'").get(table);
+    if (!column) {
+      db.exec(`ALTER TABLE ${table} ADD COLUMN measurement_lineage TEXT NOT NULL DEFAULT 'compatibility'
+        CHECK (measurement_lineage IN ('compatibility', 'verified'))`);
+    }
+  }
+}

@@ -9,6 +9,7 @@ import type {
 } from "@climate-twin/contracts";
 import { useI18n, type TranslationKey } from "../../i18n";
 import { useThermalIsolation } from "../../data/analytics/useThermalIsolation";
+import { measurementScopeErrorCopy } from "../../data/analytics/measurementScopeError";
 import { DerivedArtifactNotices } from "../../components/DerivedArtifactNotices";
 import { RefreshButton } from "../../components/RefreshButton";
 
@@ -22,10 +23,12 @@ interface ThermalIsolationPanelProps {
 
 const WINDOW_OPTIONS = [24, 7 * 24, 14 * 24] as const;
 
-function errorCopy(errorCode: string | null, errorStatus: number | null): {
+function errorCopy(errorCode: string | null, errorStatus: number | null, canRefresh: boolean): {
   title: TranslationKey;
   help: TranslationKey;
 } {
+  const scopeHelp = measurementScopeErrorCopy(errorCode, canRefresh);
+  if (scopeHelp) return { title: "isolation.error", help: scopeHelp };
   if (errorCode === "THERMAL_SCOPE_TOO_LARGE") {
     return { title: "isolation.errorScope", help: "isolation.errorScopeHelp" };
   }
@@ -140,7 +143,7 @@ export function ThermalIsolationPanel({ house, units, dataMode, embedded = false
   const [windowHours, setWindowHours] = useState<number>(7 * 24);
   const activeDataMode = dataMode === "real" ? "live" as const : "demo" as const;
   const { result, status, loading, recalculating, error, errorCode, errorStatus, errorDetail, run } = useThermalIsolation(house.id, activeDataMode);
-  const errorMessage = errorCopy(errorCode, errorStatus);
+  const errorMessage = errorCopy(errorCode, errorStatus, canRefresh);
 
   const load = useCallback(() => {
     void run({ windowDays: (windowHours / 24) as 1 | 7 | 14 });
@@ -184,7 +187,7 @@ export function ThermalIsolationPanel({ house, units, dataMode, embedded = false
 
     {loading && !result && <output className="isolation-loading">{t("derived.loading")}</output>}
     <DerivedArtifactNotices status={status} hasResult={Boolean(result)} canRefresh={canRefresh} />
-    {error && <div className="isolation-error" role="alert"><TriangleAlert size={18} aria-hidden="true" /><div><strong>{t(errorMessage.title)}</strong><p>{t(errorMessage.help)}</p>{technicalError && <details><summary>{t("bootstrap.technicalDetails")}</summary><code>{technicalError}</code></details>}</div></div>}
+    {error && <div className="isolation-error" role="alert"><TriangleAlert size={18} aria-hidden="true" /><div><strong>{t(errorMessage.title)}</strong><p>{t(errorMessage.help, { action: t("derived.recalculate") })}</p>{technicalError && <details><summary>{t("bootstrap.technicalDetails")}</summary><code>{technicalError}</code></details>}</div></div>}
     {demoEstimate && <div className="isolation-evidence-state demo" role="status"><ShieldCheck size={18} aria-hidden="true" /><div><strong>{t("isolation.demoEvidence")}</strong><p>{t("isolation.demoEvidenceHelp")}</p></div></div>}
     {noScore && <div className="isolation-evidence-state empty" role="status"><Thermometer size={18} aria-hidden="true" /><div><strong>{t("isolation.noRecordedData")}</strong><p>{t("isolation.noRecordedDataHelp")}</p></div></div>}
     {noScore && result && houseEntry && <details className="isolation-sensor-details">

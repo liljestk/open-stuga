@@ -20,6 +20,9 @@ const durableAnalyticsPath = (input: {
     "400": { description: "Home, data mode, or canonical window is invalid" },
     "404": { description: "The Home is absent or outside the caller's visibility" },
     "409": { description: "Requested dataMode does not match the isolated local database mode" },
+    ...(input.windowed ? {
+      "503": { description: "Verified measurement storage is unavailable or unprepared" },
+    } : {}),
   };
   return {
     get: {

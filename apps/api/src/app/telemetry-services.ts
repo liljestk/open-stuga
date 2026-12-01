@@ -112,6 +112,7 @@ export function createTelemetryServices(context: CoreDataServices) {
       analyticsWorkLimiter,
       {
         admitLowPriority,
+        measurementStorage: { config, timeseries },
         heatPumpConnectionIds: (houseId) => configuredHeatPumpConnectionIds(
           context.config.greeConnections,
           houseId,

@@ -5,6 +5,7 @@ import type {
 } from "@climate-twin/contracts";
 import { api } from "../../api";
 import { derivedPollDelayMs, useRecalculationFollow } from "./derivedPolling";
+import { measurementScopeErrorCopy } from "./measurementScopeError";
 
 export interface MoistureResponseOptions {
   windowDays: 1 | 7 | 14;
@@ -54,13 +55,16 @@ export function useMoistureResponse(houseId: string, dataMode: "live" | "demo") 
       setResult(next.result);
       return next.result;
     } catch (caught) {
-      if (!nextController.signal.aborted) {
-        setError(true);
-        const code = caught && typeof caught === "object" && "code" in caught
-          ? (caught as { code?: unknown }).code
-          : null;
-        setErrorCode(typeof code === "string" ? code : null);
+      if (nextController.signal.aborted) return null;
+      setError(true);
+      const code = caught && typeof caught === "object" && "code" in caught
+        ? (caught as { code?: unknown }).code
+        : null;
+      if (measurementScopeErrorCopy(code)) {
+        setResult(null);
+        setStatus(null);
       }
+      setErrorCode(typeof code === "string" ? code : null);
       return null;
     } finally {
       if (!nextController.signal.aborted) setLoading(false);

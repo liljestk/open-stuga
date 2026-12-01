@@ -7,6 +7,7 @@ import { AnalyticsWorkLimiter } from "../src/analytics/work-limiter.js";
 import { DerivedAnalyticsCoordinator } from "../src/analytics/derived-artifacts/coordinator.js";
 import { canonicalWindowDays, lastCompleteDayCutoff } from "../src/analytics/derived-artifacts/compute.js";
 import { ClimateDatabase } from "../src/db.js";
+import { prepareMeasurementModeIdentity } from "../src/db/migrations/measurement-mode-identity.js";
 import { DataModeCoordinator } from "../src/demo/data-mode.js";
 import type { HybridTelemetryReader } from "../src/timeseries/read-facade.js";
 import { HeatPumpStateStore } from "../src/heat-pump-state.js";
@@ -81,6 +82,48 @@ function heatPumpState(observedAt: string, power: boolean): HeatPumpState {
 const fakeTelemetryReader = {} as HybridTelemetryReader;
 
 describe("durable derived analytics coordinator", () => {
+  it("keeps thermal jobs and last-good results scoped across a verified restart and rollback", async () => {
+    const db = database(":memory:");
+    const now = new Date("2026-08-08T03:30:00Z");
+    const input = { kind: "thermal-isolation", houseId: "home-a", dataMode: "live", windowDays: 7 } as const;
+    db.activateRealDataMode();
+    const compute = vi.fn(async () => result(now.toISOString()));
+    const coordinator = (lineage: "compatibility" | "verified") => new DerivedAnalyticsCoordinator(
+      db, fakeTelemetryReader, new AnalyticsWorkLimiter({ maxConcurrent: 2, maxQueued: 4 }),
+      { now: () => now, compute, measurementStorage: { config: { analyticsMeasurementLineage: lineage }, timeseries: null } },
+    );
+    try {
+      const compatibility = coordinator("compatibility");
+      compatibility.refresh(input);
+      expect(await compatibility.drainOnce()).toBe(true);
+      const original = compatibility.read(input).artifact;
+      expect(original).not.toBeNull();
+      compatibility.refresh(input);
+
+      const verified = coordinator("verified");
+      expect(verified.read(input)).toMatchObject({ state: "idle", result: null, artifact: null });
+      expect(await verified.drainOnce()).toBe(false);
+      verified.refresh(input);
+      expect(await verified.drainOnce()).toBe(true);
+      expect(verified.read(input)).toMatchObject({
+        state: "failed", result: null, job: { errorCode: "ANALYTICS_VERIFIED_STORAGE_UNREADY" },
+      });
+      expect(compute).toHaveBeenCalledTimes(1);
+      prepareMeasurementModeIdentity(db.db);
+      verified.refresh(input);
+      expect(await verified.drainOnce()).toBe(true);
+      expect(compute).toHaveBeenLastCalledWith(expect.objectContaining({ measurementLineage: "verified" }), expect.anything());
+      const scoped = verified.read(input).artifact;
+      expect(scoped?.id).not.toEqual(original?.id);
+
+      const rollback = coordinator("compatibility");
+      expect(rollback.read(input)).toMatchObject({ state: "queued", artifact: original });
+      expect(coordinator("verified").read(input)).toMatchObject({ state: "ready", artifact: scoped });
+    } finally {
+      db.close();
+    }
+  });
+
   it("clears saved results and fences a running fit when the archive is replaced", async () => {
     const db = database(":memory:");
     try {

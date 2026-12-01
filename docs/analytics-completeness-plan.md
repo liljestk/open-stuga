@@ -199,11 +199,12 @@ the NAS or cloud destination.
 
 The thermal history reader can weight and bucket verified observations in
 SQLite and Timescale. Certified archive days and raw reads use the same
-mode and quality filters. The MCP thermal simulation, isolation and moisture
-response tools use that scope for indoor calibration in staging. Isolation
-and moisture comparison also scope the history used to select sensors.
-The HTTP thermal routes and durable artifact worker still need to adopt
-this scope.
+mode and quality filters. MCP tools, HTTP thermal routes, and the durable
+thermal isolation and moisture response worker use that scope for indoor
+calibration in staging. Isolation and moisture comparison also scope the
+history used to select sensors. Saved comparison results, pending jobs and
+the last-good fallback are scoped by lineage so compatibility data stays
+available for rollback. Home performance still uses compatibility evidence.
 
 Still to implement:
 

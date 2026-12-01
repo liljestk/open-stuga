@@ -417,9 +417,13 @@ export function registerAnalyticsRoutes(context: AnalyticsRouteContext): () => v
     path: string,
     kind: "thermal-isolation" | "moisture-response" | "home-performance",
   ) => {
-    context.app.get(`${context.v2Prefix}${path}`, (request, response) => {
+    context.app.get(`${context.v2Prefix}${path}`, async (request, response) => {
       const startedAt = performance.now();
-      const result = context.derivedAnalytics.read(derivedInput(request, response, kind));
+      const input = derivedInput(request, response, kind);
+      if (kind !== "home-performance") {
+        await withResponseSignal(response, (signal) => analyticsMeasurementReadOptions(context, signal));
+      }
+      const result = context.derivedAnalytics.read(input);
       response.setHeader("cache-control", "private, no-store");
       response.setHeader(
         "server-timing",
@@ -427,8 +431,12 @@ export function registerAnalyticsRoutes(context: AnalyticsRouteContext): () => v
       );
       response.json(result);
     });
-    context.app.post(`${context.v2Prefix}${path}`, requireNonGuest, (request, response) => {
-      const result = context.derivedAnalytics.refresh(derivedInput(request, response, kind));
+    context.app.post(`${context.v2Prefix}${path}`, requireNonGuest, async (request, response) => {
+      const input = derivedInput(request, response, kind);
+      if (kind !== "home-performance") {
+        await withResponseSignal(response, (signal) => analyticsMeasurementReadOptions(context, signal));
+      }
+      const result = context.derivedAnalytics.refresh(input);
       response.setHeader("cache-control", "private, no-store");
       response.status(202).json(result);
     });

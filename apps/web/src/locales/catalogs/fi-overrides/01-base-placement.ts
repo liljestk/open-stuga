@@ -183,6 +183,7 @@ export const fiOverridesPart1 = {
   "analytics.queryFailed": "Todistekyselyä ei voitu suorittaa.",
   "analytics.modeChanged": "Datatila vaihtui. Lataa Stugu uudelleen nähdäksesi nykyiset tiedot.",
   "analytics.verifiedStorageUnavailable": "Vahvistettu analytiikkatallennus ei ole käytettävissä. Tarkista valmistellut tietokannat ja päivitä näkymä.",
+  "analytics.verifiedStorageRetry": "Vahvistettu analytiikkatallennus ei ole käytettävissä. Tarkista valmistellut tietokannat ja valitse sitten {action}.",
   "analytics.evidenceEyebrow": "Deterministinen näyttö",
   "analytics.evidenceTitle": "Yhteenveto ja lähdedata",
   "analytics.evidenceDescription": "Paikallinen analytiikkapalvelu laskee kattavuuden huomioivat tilastot. Puuttuvat jaksot säilyvät puuttuvina.",
