@@ -77,6 +77,8 @@ registerDatabaseMethods({
       if (Number(result.changes) === 0) return;
       this.db.exec(`DELETE FROM analytics_daily_findings;
         UPDATE daily_findings_evidence SET revision = revision + 1, published_revision = NULL;
+        DELETE FROM verified_analytics_daily_findings;
+        UPDATE verified_daily_findings_evidence SET revision = revision + 1, published_revision = NULL;
         DELETE FROM derived_analytics_artifacts;
         DELETE FROM derived_analytics_jobs;
         UPDATE derived_analytics_global_revision SET revision = revision + 1 WHERE id = 1;

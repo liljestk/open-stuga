@@ -2,6 +2,7 @@ import type { Floor } from "@climate-twin/contracts";
 import { parseJson } from "../support/json-values.js";
 import { registerDatabaseMethods } from "../core.js";
 import { migrateLocalTelemetryMode } from "../migrations/local-telemetry-mode.js";
+import { VERIFIED_DAILY_FINDINGS_TRIGGERS_SQL } from "../migrations/daily-findings-evidence-schema.js";
 import { migrateMeasurementRecordingTime } from "../migrations/measurement-recording-time.js";
 import { migrateAdaptiveSettings } from "../migrations/adaptive-settings-schema.js";
 import { migrateAdaptiveEvidence } from "../migrations/adaptive-evidence-schema.js";
@@ -122,6 +123,7 @@ registerDatabaseMethods({
         this.migratePropertyAndObservationIntegrity();
         this.migrateMeasurementAndActionSchema();
         migrateLocalTelemetryMode(this.db);
+        this.db.exec(VERIFIED_DAILY_FINDINGS_TRIGGERS_SQL);
         migrateMeasurementRecordingTime(this.db);
         migrateAdaptiveSettings(this.db);
         migrateAdaptiveEvidence(this.db);

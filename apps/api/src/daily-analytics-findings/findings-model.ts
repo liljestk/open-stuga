@@ -31,6 +31,7 @@ import {
   HybridTelemetryReader,
   IncompleteTelemetryHistoryError,
 } from "../timeseries/read-facade.js";
+import type { AnalyticsMeasurementStorage } from "../analytics/query/measurement-lineage.js";
 
 export const DAILY_ANALYTICS_ALGORITHM_VERSION = "calendar-peer-findings-v4.0.0";
 
@@ -115,6 +116,7 @@ export interface DailyAnalyticsFindingsWorkerStatus {
 export interface DailyAnalyticsFindingsWorkerOptions {
   database: ClimateDatabase;
   telemetryReader: HybridTelemetryReader;
+  measurementStorage?: AnalyticsMeasurementStorage;
   reconcileArchive?: () => Promise<void>;
   intervalMs?: number;
   startupJitterMs?: number;

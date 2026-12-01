@@ -1,7 +1,7 @@
 import { ANALYTICS_AGGREGATIONS, withSignal, type AnalyticsAggregation, type AnalyticsSampleQuality, type CalendarComparisonRequest } from "@climate-twin/contracts";
 import { requireMcpHouse, requireMcpHouseSensor } from "./validation.js";
 import { outdoorLocationKey } from "../db.js";
-import { DAILY_ANALYTICS_ALGORITHM_VERSION } from "../daily-analytics-findings.js";
+import { readDailyAnalyticsFindings } from "../daily-analytics-findings/read.js";
 import { configuredHeatPumpConnectionIds } from "../analytics/heat-pump-evidence.js";
 import type { McpRuntime } from "./runtime.js";
 import { compareCalendarPeriods } from "../analytics/calendar-comparison/service.js";
@@ -11,35 +11,9 @@ import { getHomePerformance } from "../analytics/home-performance/service.js";
 import { getHomeMonitoringCollection, getHomeMonitoringDetail, loadHomeMonitoringHistory } from "../analytics/home-monitoring/service.js";
 import { objectArguments, optionalToolString, requiredToolString } from "./arguments.js";
 
-export function dailyAnalyticsFindings(runtime: McpRuntime, args: Record<string, unknown>): object {
-  const { database } = runtime;
-  const house = requireMcpHouse(database, requiredToolString(args, "houseId"));
-  const dataMode = database.isRealDataMode() ? "live" : "demo";
-  const stored = database.dailyAnalyticsFindings(house.id, dataMode);
-  const staleAlgorithm = Boolean(
-    stored?.snapshot
-    && stored.snapshot.algorithmVersion !== DAILY_ANALYTICS_ALGORITHM_VERSION,
-  );
-  return {
-    snapshot: stored?.snapshot ?? null,
-    status: {
-      state: stored?.lastError
-        ? "failed"
-        : staleAlgorithm
-          ? "stale-algorithm"
-          : stored?.snapshot
-            ? "ready"
-            : "pending",
-      lastAttemptAt: stored?.lastAttemptAt ?? null,
-      lastError: stored?.lastError ?? null,
-      ...(staleAlgorithm && stored?.snapshot
-        ? {
-            expectedAlgorithmVersion: DAILY_ANALYTICS_ALGORITHM_VERSION,
-            actualAlgorithmVersion: stored.snapshot.algorithmVersion,
-          }
-        : {}),
-    },
-  };
+export function dailyAnalyticsFindings(runtime: McpRuntime, args: Record<string, unknown>, signal?: AbortSignal) {
+  const house = requireMcpHouse(runtime.database, requiredToolString(args, "houseId"));
+  return readDailyAnalyticsFindings(runtime, house.id, signal);
 }
 
 const aggregations = new Set<AnalyticsAggregation>([

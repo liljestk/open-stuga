@@ -217,6 +217,13 @@ HTTP and read-only MCP forecast entry points check storage readiness and reject
 an in-flight mode change. Analytics diagnostics scope its forecast evidence
 to the same mode. The future weather forecast remains provider input.
 
+Staged Daily Findings uses verified indoor, meter and observed outdoor data
+for the current and peer periods. Opening activity uses its existing source
+rules. Verified runs and their evidence revisions are stored separately from
+compatibility. Late verified evidence in a comparison period schedules a
+rebuild, and a revision or mode change during a run discards its result.
+HTTP and read-only MCP reject unprepared storage before showing saved findings.
+
 Still to implement:
 
 - Finish the SQLite/Timescale inventory and coordinated migration of

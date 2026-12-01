@@ -123,6 +123,7 @@ export function createTelemetryServices(context: CoreDataServices) {
   const dailyAnalyticsFindings = new DailyAnalyticsFindingsWorker({
       database: context.database,
       telemetryReader,
+      measurementStorage: { database: context.database, config, timeseries },
       reconcileArchive: async () => { await telemetryArchive?.reconcileNow(); },
       ...(context.options.dailyAnalyticsNow ? { now: context.options.dailyAnalyticsNow } : {}),
     });

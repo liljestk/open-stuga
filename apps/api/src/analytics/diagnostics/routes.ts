@@ -38,7 +38,7 @@ export function registerAnalyticsDiagnosticsRoutes(context: AnalyticsDiagnostics
     }
     const sensors = context.database.listSensors(house.id).filter((sensor) => sensor.enabled && access.sensor(sensor.id));
     const diagnostics = await withResponseSignal(response, (signal) => service.diagnose(house, sensors, {
-      ...withSignal(signal), verifiedForecasts: context.config.analyticsMeasurementLineage === "verified",
+      ...withSignal(signal), verifiedMeasurements: context.config.analyticsMeasurementLineage === "verified",
     }));
     response.setHeader("cache-control", "private, no-store");
     response.json({ diagnostics });

@@ -222,6 +222,8 @@ registerDatabaseMethods({
         const alertEvents = Number(this.db.prepare("DELETE FROM alert_events").run().changes);
         this.db.prepare("DELETE FROM alert_evaluation_state").run();
         this.db.prepare("DELETE FROM analytics_daily_findings").run();
+        this.db.prepare("DELETE FROM verified_analytics_daily_findings WHERE data_mode = 'demo'").run();
+        this.db.prepare("DELETE FROM verified_daily_findings_evidence WHERE data_mode = 'demo'").run();
         this.db.prepare("DELETE FROM forecast_evaluations").run();
         // Cached analytics are evidence-mode specific. Cancel jobs first, then
         // remove immutable demo artifacts in the same transaction as the latch
@@ -255,6 +257,8 @@ registerDatabaseMethods({
         this.db.prepare("DELETE FROM readings WHERE source IN ('mock', 'replay')").run();
         this.db.prepare("DELETE FROM outdoor_temperature_samples WHERE source = 'mock'").run();
         this.db.prepare("DELETE FROM analytics_daily_findings WHERE data_mode = 'demo'").run();
+        this.db.prepare("DELETE FROM verified_analytics_daily_findings WHERE data_mode = 'demo'").run();
+        this.db.prepare("DELETE FROM verified_daily_findings_evidence WHERE data_mode = 'demo'").run();
         this.db.prepare("DELETE FROM derived_analytics_jobs WHERE data_mode = 'demo'").run();
         this.db.prepare("DELETE FROM derived_analytics_artifacts WHERE data_mode = 'demo'").run();
         this.db.prepare("DELETE FROM verified_forecast_evaluations WHERE data_mode = 'demo'").run();
@@ -331,12 +335,13 @@ registerDatabaseMethods({
             WHERE json_extract(stugby_json, '$.ownership') = 'shared'
               AND json_extract(stugby_json, '$.syncState') <> 'detached' ${houseId ? "AND id = ?" : ""}
           )`).run(...parameters);
-        this.db.prepare(`DELETE FROM analytics_daily_findings
-          WHERE house_id IN (
+        for (const table of ["analytics_daily_findings", "verified_analytics_daily_findings", "verified_daily_findings_evidence"]) {
+          this.db.prepare(`DELETE FROM ${table} WHERE house_id IN (
             SELECT id FROM houses
             WHERE json_extract(stugby_json, '$.ownership') = 'shared'
               AND json_extract(stugby_json, '$.syncState') <> 'detached' ${houseId ? "AND id = ?" : ""}
           )`).run(...parameters);
+        }
       });
     },
   prepareTelemetrySources(sources: Array<MeasurementSample["source"] | Reading["source"]>): DataMode {

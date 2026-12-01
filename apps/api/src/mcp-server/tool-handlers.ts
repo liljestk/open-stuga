@@ -75,7 +75,7 @@ export function createToolHandlers(runtime: McpRuntime): Record<string, ToolHand
     list_property_notes: (args) => listPropertyNotes(runtime, args),
     list_houses: (args) => database.listHouses(args.propertyId === undefined ? undefined : requiredToolString(args, "propertyId")).map(summarizeMcpHouse),
     get_house: (args) => requireMcpHouse(database, requiredToolString(args, "houseId")),
-    get_daily_analytics_findings: (args) => dailyAnalyticsFindings(runtime, args),
+    get_daily_analytics_findings: (args, signal) => dailyAnalyticsFindings(runtime, args, signal),
     list_stugubys: () => stugubyStore.listStugubys().map((stuguby) => summarizeMcpStuguby(runtime, stuguby)),
     get_stuguby: (args) => getMcpStuguby(runtime, args),
     search_locations: (args) => locationDiscovery.search(

@@ -41,6 +41,7 @@ describe("DailyAnalyticsFindings", () => {
 
     render(<I18nProvider><DailyAnalyticsFindings
       house={house}
+      dataMode="demo"
       definitions={state.measurementDefinitions}
       units="metric"
     /></I18nProvider>);
@@ -61,7 +62,7 @@ describe("DailyAnalyticsFindings", () => {
     await user.click(screen.getByText("Show 1 more findings"));
     expect(moreFindings.hasAttribute("open")).toBe(true);
     expect(screen.getByRole("heading", { level: 3, name: "Side door" })).not.toBeNull();
-    await waitFor(() => expect(api.analyticsFindings).toHaveBeenCalledWith(house.id, expect.any(AbortSignal)));
+    await waitFor(() => expect(api.analyticsFindings).toHaveBeenCalledWith(house.id, expect.any(AbortSignal), "demo"));
   });
 
   it("explains a weather-adjusted, coverage-scaled comparison and how clear it is", async () => {

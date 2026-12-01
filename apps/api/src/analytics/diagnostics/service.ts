@@ -72,9 +72,9 @@ export class AnalyticsDiagnosticsService {
     private readonly now: () => number = Date.now,
   ) {}
 
-  async diagnose(house: House, sensors: readonly Sensor[], { signal, verifiedForecasts }: {
+  async diagnose(house: House, sensors: readonly Sensor[], { signal, verifiedMeasurements }: {
     signal?: AbortSignal;
-    verifiedForecasts?: boolean;
+    verifiedMeasurements?: boolean;
   } = {}): Promise<AnalyticsDiagnostics> {
     const now = this.now();
     const sinceDay = new Date(now - DIAGNOSTICS_WINDOW_DAYS * DAY_MS).toISOString().slice(0, 10);
@@ -84,9 +84,9 @@ export class AnalyticsDiagnosticsService {
       this.#bills(house, sensors, signal),
       this.projections.get(house, sensors, signal).catch(nullWhenTemporarilyUnavailable(signal)),
     ]);
-    if (verifiedForecasts) requireAnalyticsDataMode(this.database, dataMode);
-    const stored = this.database.dailyAnalyticsFindings(house.id, this.database.isRealDataMode() ? "live" : "demo")?.snapshot ?? null;
-    const evaluations = verifiedForecasts
+    if (verifiedMeasurements) requireAnalyticsDataMode(this.database, dataMode);
+    const stored = this.database.dailyAnalyticsFindings(house.id, dataMode, verifiedMeasurements ? "verified" : undefined)?.snapshot ?? null;
+    const evaluations = verifiedMeasurements
       ? this.database.listVerifiedForecastEvaluations(sinceDay, dataMode)
       : this.database.listForecastEvaluations(sinceDay);
     return {

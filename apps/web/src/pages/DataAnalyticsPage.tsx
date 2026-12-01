@@ -411,7 +411,9 @@ export function DataAnalyticsPage(props: Readonly<DataAnalyticsPageProps>) {
   return (
     <AnalyticsPageFrame blockingIssue={blockingIssue} refresh={refresh} refreshing={loading || analyticsLoading}>
       <DailyAnalyticsFindings
+        key={props.dataMode}
         house={props.house}
+        dataMode={props.dataMode}
         definitions={props.state.measurementDefinitions}
         units={props.units}
         refreshRevision={refreshRevision}
