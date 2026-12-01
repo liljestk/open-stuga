@@ -298,7 +298,7 @@ export function DataAnalyticsPage(props: Readonly<DataAnalyticsPageProps>) {
 
   const { from: fromMs } = explorerWindow({ absoluteRange, now, range });
   const analyticsEnabled = analyticsNeeded && props.dataMode !== "unknown" && Boolean(selectedDefinition) && selectedSensors.length > 0;
-  const { query: analyticsQuery, data: analyticsData, modeConflict } = useExplorerAnalyticsQuery({
+  const { query: analyticsQuery, data: analyticsData, blockingIssue } = useExplorerAnalyticsQuery({
     houseId: props.house.id,
     dataMode: analyticsDataMode,
     retentionIdentity: analyticsRetentionIdentity,
@@ -408,7 +408,7 @@ export function DataAnalyticsPage(props: Readonly<DataAnalyticsPageProps>) {
   const visibleGapCount = continuityRows.filter((row) => row.state !== "complete").length;
 
   return (
-    <AnalyticsPageFrame modeConflict={modeConflict} refresh={refresh} refreshing={loading || analyticsLoading}>
+    <AnalyticsPageFrame blockingIssue={blockingIssue} refresh={refresh} refreshing={loading || analyticsLoading}>
       <DailyAnalyticsFindings
         house={props.house}
         definitions={props.state.measurementDefinitions}

@@ -9,6 +9,7 @@ import {
 } from "../analytics/query/scope.js";
 import type { McpRuntime } from "./runtime.js";
 import { requireAnalyticsDataMode } from "../analytics/data-mode.js";
+import { analyticsMeasurementReadOptions } from "../analytics/query/measurement-lineage.js";
 import { requiredToolString } from "./arguments.js";
 import { requireMcpHouse } from "./validation.js";
 
@@ -50,13 +51,14 @@ export async function queryAnalytics(
   const expectedIntervalSeconds = database.expectedReportingIntervals(sensors.flatMap((sensor) => (
     definitions.map((definition) => ({ sensorId: sensor.id, metric: definition.id }))
   )));
-  const result = await analyticsWorkLimiter.run("analytics-query", () => executeAnalyticsQuery({
+  const result = await analyticsWorkLimiter.run("analytics-query", async () => executeAnalyticsQuery({
     request,
     sensors,
     definitions,
     telemetryReader,
     generatedAt: new Date().toISOString(),
     expectedIntervalSeconds,
+    ...await analyticsMeasurementReadOptions(runtime, signal),
     ...(signal ? { signal } : {}),
   }), signal);
   requireAnalyticsDataMode(database, request.dataMode);
@@ -78,8 +80,8 @@ export async function measurementCoverage(
   });
   const sensors = resolveAnalyticsScopeSensors(database, request, MCP_ANALYTICS_ACCESS);
   requireAnalyticsCoverageMeasurements(database, request.measurementIds);
-  const coverage = await analyticsWorkLimiter.run("analytics-coverage", () => executeAnalyticsCoverage({
-    request, sensors, telemetryReader, ...(signal ? { signal } : {}),
+  const coverage = await analyticsWorkLimiter.run("analytics-coverage", async () => executeAnalyticsCoverage({
+    request, sensors, telemetryReader, ...await analyticsMeasurementReadOptions(runtime, signal), ...(signal ? { signal } : {}),
   }), signal);
   requireAnalyticsDataMode(database, request.dataMode);
   return coverage;

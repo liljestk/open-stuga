@@ -3,6 +3,7 @@ import type { ColdStorageMode, QueryControl, TelemetrySchemaInitResult } from ".
 import { ContinuousAggregateRow, ExtensionRow, ProcedureFeatureRow, RelationKindRow } from "../support/row-types.js";
 import { abortError, describeError } from "../support/query-values.js";
 import { registerTimeseriesStoreMethods, timeseriesStoreState, type TimeseriesStoreInternals } from "../core.js";
+import { readModeScopedMeasurementIdentity } from "../measurement-identity.js";
 
 async function readArchiveGeneration(store: TimeseriesStoreInternals, control: QueryControl): Promise<string> {
   const result = await store.__query<{ archive_generation: string }>(`SELECT generation::text AS archive_generation
@@ -15,6 +16,7 @@ async function readArchiveGeneration(store: TimeseriesStoreInternals, control: Q
 declare module "../core.js" {
   interface TimeseriesStoreInternals {
     initialize(control?: QueryControl): Promise<TelemetrySchemaInitResult>;
+    hasPreparedMeasurementIdentity(control?: QueryControl): Promise<boolean>;
     invalidateInitialization(): void;
     __initialize(control: QueryControl): Promise<TelemetrySchemaInitResult>;
     __detectTimescaleFeatures(control: QueryControl): Promise<ProcedureFeatureRow>;
@@ -41,11 +43,15 @@ declare module "../core.js" {
 
   interface TimeseriesStoreCore {
     initialize(control?: QueryControl): Promise<TelemetrySchemaInitResult>;
+    hasPreparedMeasurementIdentity(control?: QueryControl): Promise<boolean>;
     invalidateInitialization(): void;
   }
 }
 
 registerTimeseriesStoreMethods({
+  hasPreparedMeasurementIdentity(this: TimeseriesStoreInternals, control: QueryControl = {}): Promise<boolean> {
+    return readModeScopedMeasurementIdentity(this, control);
+  },
   async initialize(this: TimeseriesStoreInternals, control: QueryControl = {}): Promise<TelemetrySchemaInitResult> {
       const state = this[timeseriesStoreState];
       if (state.initializePromise) return state.initializePromise;

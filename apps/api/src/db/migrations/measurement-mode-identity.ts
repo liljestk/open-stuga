@@ -11,6 +11,13 @@ const identities = [
   { name: "measurement_samples_verified_identity", columns: [...naturalKey, "data_mode"], predicate: "data_mode IS NOT NULL" },
 ];
 
+export function assertPreparedMeasurementModeIdentity(database: DatabaseSync): void {
+  const marker = database.prepare("SELECT value FROM metadata WHERE key = ?")
+    .get(MEASUREMENT_MODE_IDENTITY_MARKER) as { value: string } | undefined;
+  if (marker?.value !== "1") throw new Error("Measurement mode identities have not been prepared");
+  assertMeasurementModeIdentity(database);
+}
+
 function scalarPragma(database: DatabaseSync, name: "foreign_keys" | "legacy_alter_table"): number {
   const row = database.prepare(`PRAGMA ${name}`).get() as Record<typeof name, number> | undefined;
   return Number(row?.[name]);

@@ -73,6 +73,8 @@ export interface AppConfig {
   timeseriesEnabled: boolean;
   /** Fail startup when the time-series store cannot be initialized. Off by default for local resilience. */
   timeseriesRequired: boolean;
+  /** Verified measurement reads for the Analytics query and coverage endpoints. */
+  analyticsMeasurementLineage?: "compatibility" | "verified";
   timeseriesHost: string;
   timeseriesPort: number;
   timeseriesDatabase: string;

@@ -104,17 +104,26 @@ export function useExplorerAnalyticsQuery(input: {
   useCancelInactiveQuery(queryKey, input.enabled);
   const retained = useRef<{ identity: string; data: AnalyticsQueryResponse } | null>(null);
   const rejectedMode = useRef<DataMode | null>(null);
-  if (query.error instanceof ApiRequestError && query.error.code === "ANALYTICS_DATA_MODE_MISMATCH") {
+  const unavailableStorage = useRef(false);
+  const errorCode = query.error instanceof ApiRequestError ? query.error.code : null;
+  if (errorCode === "ANALYTICS_DATA_MODE_MISMATCH") {
     rejectedMode.current = input.dataMode;
     retained.current = null;
   }
+  if (errorCode === "ANALYTICS_VERIFIED_STORAGE_UNREADY") {
+    unavailableStorage.current = true;
+    retained.current = null;
+  } else if (query.isSuccess && query.isFetchedAfterMount && !query.isPlaceholderData) {
+    unavailableStorage.current = false;
+  }
   const modeConflict = rejectedMode.current === input.dataMode;
-  if (!modeConflict && query.data && !query.isPlaceholderData) {
+  const blocked = modeConflict || unavailableStorage.current;
+  if (!blocked && query.data && !query.isPlaceholderData) {
     retained.current = { identity: input.retentionIdentity, data: query.data };
   }
-  const data = modeConflict ? undefined
+  const data = blocked ? undefined
     : query.data ?? (retained.current?.identity === input.retentionIdentity ? retained.current.data : undefined);
-  return { query, data, modeConflict };
+  return { query, data, blockingIssue: modeConflict ? "mode-changed" as const : unavailableStorage.current ? "storage-unready" as const : null };
 }
 
 /** At most two optional forecasts in flight, started only once the observed batch has arrived. */

@@ -22,6 +22,7 @@ export interface AnalyticsQueryCacheInput {
   request: AnalyticsQueryRequest;
   sensorIds: readonly string[];
   expectedIntervalSeconds: ReadonlyMap<string, number>;
+  lineage?: "verified";
 }
 
 /**
@@ -62,6 +63,7 @@ export class AnalyticsQueryCache {
       request,
       [...input.sensorIds],
       [...input.expectedIntervalSeconds].sort(([left], [right]) => left.localeCompare(right)),
+      ...(input.lineage ? [input.lineage] : []),
     ])).digest("hex");
   }
 

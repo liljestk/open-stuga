@@ -431,6 +431,7 @@ export const enPart5 = {
   "analytics.tpLinkImportHelp": "In Tapo, open the sensor and choose History → View All → Download (1-minute interval). Then open Sensors → Import history and select that sensor.",
   "analytics.queryFailed": "The evidence query could not be completed.",
   "analytics.modeChanged": "The data mode changed. Reload Stugu to see the current data.",
+  "analytics.verifiedStorageUnavailable": "Verified Analytics storage is unavailable. Check the prepared stores, then refresh.",
   "analytics.evidenceEyebrow": "Deterministic evidence",
   "analytics.evidenceTitle": "Summary and source data",
   "analytics.evidenceDescription": "Coverage-aware statistics are calculated by the local analytics service. Missing intervals remain missing.",

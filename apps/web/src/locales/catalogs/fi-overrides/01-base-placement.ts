@@ -182,6 +182,7 @@ export const fiOverridesPart1 = {
   "analytics.tpLinkImportHelp": "Avaa anturi Tapo-sovelluksessa ja valitse Historia → Näytä kaikki → Lataa (1 minuutin väli). Avaa sitten Anturit → Tuo historia ja valitse kyseinen anturi.",
   "analytics.queryFailed": "Todistekyselyä ei voitu suorittaa.",
   "analytics.modeChanged": "Datatila vaihtui. Lataa Stugu uudelleen nähdäksesi nykyiset tiedot.",
+  "analytics.verifiedStorageUnavailable": "Vahvistettu analytiikkatallennus ei ole käytettävissä. Tarkista valmistellut tietokannat ja päivitä näkymä.",
   "analytics.evidenceEyebrow": "Deterministinen näyttö",
   "analytics.evidenceTitle": "Yhteenveto ja lähdedata",
   "analytics.evidenceDescription": "Paikallinen analytiikkapalvelu laskee kattavuuden huomioivat tilastot. Puuttuvat jaksot säilyvät puuttuvina.",

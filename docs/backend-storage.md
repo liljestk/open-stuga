@@ -414,6 +414,23 @@ continuous aggregates are present. These checks cover only the requested
 staging range. Keep production reads on the existing archive through the
 cutover and rollback rehearsal.
 
+### Rehearse verified Analytics reads
+
+Start the staging API with `ANALYTICS_MEASUREMENT_LINEAGE=verified`. Use the
+prepared SQLite copy and, when Timescale is enabled, the prepared staging
+archive. Analytics query and coverage requests check the SQLite keys and the
+configured archive's measurement identity before reading. An unavailable or
+unprepared store returns `ANALYTICS_VERIFIED_STORAGE_UNREADY`. The query,
+coverage and corresponding MCP tools accept only verified rows for the
+requested mode. Uncovered aggregate days can use verified raw rows.
+
+With the same staging data, restart using
+`ANALYTICS_MEASUREMENT_LINEAGE=compatibility` to rehearse returning to
+compatibility reads. Record the expected difference where older history has
+unknown lineage. The setting defaults to `compatibility`. It affects the
+Analytics query and coverage paths. Treat full appliance cutover, exports,
+model calibration, and archive recovery as separate checks in the rehearsal.
+
 ## Backup and restore
 
 Back up both authoritative stores. A PostgreSQL dump alone omits control-plane data and integration configuration; a SQLite snapshot alone omits the durable archive. Every backup is sensitive: core SQLite contains authentication/session hashes and household state, assets may reveal the home, and Timescale contains occupancy-adjacent telemetry. Keep sets outside Docker volumes on a protected, encrypted destination and encrypt every off-host copy, whether or not integration secrets are included.

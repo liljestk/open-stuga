@@ -13,6 +13,12 @@ export async function hasModeScopedMeasurementIdentity(
 ): Promise<boolean> {
   const state = store[timeseriesStoreState];
   if (state.modeScopedMeasurementIdentity !== undefined) return state.modeScopedMeasurementIdentity;
+  const scoped = await readModeScopedMeasurementIdentity(store, control);
+  state.modeScopedMeasurementIdentity = scoped;
+  return scoped;
+}
+
+export async function readModeScopedMeasurementIdentity(store: TimeseriesStoreInternals, control: QueryControl): Promise<boolean> {
   const result = await store.__query<{ scoped: boolean }>(`SELECT EXISTS (
     SELECT 1 FROM pg_index definition
     JOIN pg_class relation ON relation.oid = definition.indrelid
@@ -26,9 +32,7 @@ export async function hasModeScopedMeasurementIdentity(
         JOIN pg_attribute attribute ON attribute.attrelid = relation.oid AND attribute.attnum = key.attnum
         WHERE key.position <= definition.indnkeyatts ORDER BY key.position) = $2::text[]
   ) AS scoped`, [store.schema, archiveModeScopedMeasurementKey], control);
-  const scoped = result.rows[0]?.scoped === true;
-  state.modeScopedMeasurementIdentity = scoped;
-  return scoped;
+  return result.rows[0]?.scoped === true;
 }
 
 export async function archiveMeasurementReadSource(store: TimeseriesStoreInternals, control: QueryControl): Promise<string> {

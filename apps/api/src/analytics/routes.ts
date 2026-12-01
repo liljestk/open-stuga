@@ -38,6 +38,7 @@ import {
 interface AnalyticsRouteContext
   extends AnalyticsQueryRouteContext, ForecastRouteContext, ThermalAnalyticsRouteContext, AnalyticsDiagnosticsRouteContext {
   app: express.Express;
+  config: AnalyticsQueryRouteContext["config"] & ThermalAnalyticsRouteContext["config"];
   v2Prefix: string;
   database: ClimateDatabase;
   telemetryReader: HybridTelemetryReader;

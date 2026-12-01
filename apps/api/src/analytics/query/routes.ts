@@ -15,8 +15,9 @@ import { AnalyticsQueryCache } from "./cache.js";
 import { queryLatencyOperation } from "../diagnostics/latency.js";
 import { executeAnalyticsCoverage, executeAnalyticsQuery } from "./execute.js";
 import { requireAnalyticsDataMode } from "../data-mode.js";
+import { analyticsMeasurementReadOptions, type AnalyticsMeasurementStorage } from "./measurement-lineage.js";
 
-export interface AnalyticsQueryRouteContext {
+export interface AnalyticsQueryRouteContext extends AnalyticsMeasurementStorage {
   app: express.Express;
   v2Prefix: string;
   database: ClimateDatabase;
@@ -38,7 +39,10 @@ export function registerAnalyticsQueryRoutes(context: AnalyticsQueryRouteContext
     const startedAt = performance.now();
     const coverage = await withResponseSignal(response, (signal) => context.analyticsWorkLimiter.run(
       "analytics-coverage",
-      () => executeAnalyticsCoverage({ request: coverageRequest, sensors, telemetryReader: context.telemetryReader, signal }),
+      async () => {
+        const lineage = await analyticsMeasurementReadOptions(context, signal);
+        return executeAnalyticsCoverage({ request: coverageRequest, sensors, telemetryReader: context.telemetryReader, signal, ...lineage });
+      },
       signal,
     ));
     requireAnalyticsDataMode(context.database, coverageRequest.dataMode);
@@ -57,23 +61,27 @@ export function registerAnalyticsQueryRoutes(context: AnalyticsQueryRouteContext
     const expectedIntervalSeconds = context.database.expectedReportingIntervals(sensors.flatMap((sensor) => (
       definitions.map((definition) => ({ sensorId: sensor.id, metric: definition.id }))
     )));
-    const result = await withResponseSignal(response, (signal) => queryCache.getOrCompute(
-      { request: analyticsRequest, sensorIds: sensors.map((sensor) => sensor.id), expectedIntervalSeconds },
-      (loadSignal) => context.analyticsWorkLimiter.run(
-        "analytics-query",
-        () => executeAnalyticsQuery({
-          request: analyticsRequest,
-          sensors,
-          definitions,
-          telemetryReader: context.telemetryReader,
-          generatedAt: new Date().toISOString(),
-          expectedIntervalSeconds,
-          signal: loadSignal,
-        }),
-        loadSignal,
-      ),
-      signal,
-    ));
+    const result = await withResponseSignal(response, async (signal) => {
+      const lineage = await analyticsMeasurementReadOptions(context, signal);
+      return queryCache.getOrCompute(
+        { request: analyticsRequest, sensorIds: sensors.map((sensor) => sensor.id), expectedIntervalSeconds, ...lineage },
+        (loadSignal) => context.analyticsWorkLimiter.run(
+          "analytics-query",
+          () => executeAnalyticsQuery({
+            request: analyticsRequest,
+            sensors,
+            definitions,
+            telemetryReader: context.telemetryReader,
+            generatedAt: new Date().toISOString(),
+            expectedIntervalSeconds,
+            signal: loadSignal,
+            ...lineage,
+          }),
+          loadSignal,
+        ),
+        signal,
+      );
+    });
     requireAnalyticsDataMode(context.database, analyticsRequest.dataMode);
     response.setHeader("cache-control", "no-store");
     response.setHeader("x-stugu-cache", result.cache.hit ? "hit" : "miss");
