@@ -149,7 +149,7 @@
     "apps/web/src/pages/AutomationSetupPanel.tsx": [20],
     "apps/web/src/pages/BugReportRelayPanel.tsx": [26],
     "apps/web/src/pages/CloudflareSetupPanel.tsx": [19],
-    "apps/web/src/pages/DataAnalyticsPage.tsx": [33],
+    "apps/web/src/pages/DataAnalyticsPage.tsx": [32],
     "apps/web/src/pages/DataAnalyticsPage/HomePerformancePanel.tsx": [32],
     "apps/web/src/pages/DataAnalyticsPage/OpeningAnalyticsPanel.tsx": [28],
     "apps/web/src/pages/ElectricityHistory.tsx": [59],

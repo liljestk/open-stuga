@@ -222,11 +222,13 @@ registerDatabaseMethods({
         const alertEvents = Number(this.db.prepare("DELETE FROM alert_events").run().changes);
         this.db.prepare("DELETE FROM alert_evaluation_state").run();
         this.db.prepare("DELETE FROM analytics_daily_findings").run();
+        this.db.prepare("DELETE FROM forecast_evaluations").run();
         // Cached analytics are evidence-mode specific. Cancel jobs first, then
         // remove immutable demo artifacts in the same transaction as the latch
         // so no process can claim or publish demo work after activation.
         this.db.prepare("DELETE FROM derived_analytics_jobs WHERE data_mode = 'demo'").run();
         this.db.prepare("DELETE FROM derived_analytics_artifacts WHERE data_mode = 'demo'").run();
+        this.db.prepare("DELETE FROM verified_forecast_evaluations WHERE data_mode = 'demo'").run();
         this.db.prepare("DELETE FROM adaptive_evidence_epochs WHERE data_mode = 'demo'").run();
         this.db.prepare("DELETE FROM adaptive_collection_cursors WHERE data_mode = 'demo'").run();
         this.db.prepare("DELETE FROM adaptive_settings_revisions WHERE data_mode = 'demo'").run();
@@ -255,6 +257,7 @@ registerDatabaseMethods({
         this.db.prepare("DELETE FROM analytics_daily_findings WHERE data_mode = 'demo'").run();
         this.db.prepare("DELETE FROM derived_analytics_jobs WHERE data_mode = 'demo'").run();
         this.db.prepare("DELETE FROM derived_analytics_artifacts WHERE data_mode = 'demo'").run();
+        this.db.prepare("DELETE FROM verified_forecast_evaluations WHERE data_mode = 'demo'").run();
         this.db.prepare("DELETE FROM adaptive_evidence_epochs WHERE data_mode = 'demo'").run();
         this.db.prepare("DELETE FROM adaptive_collection_cursors WHERE data_mode = 'demo'").run();
         this.db.prepare("DELETE FROM adaptive_settings_revisions WHERE data_mode = 'demo'").run();

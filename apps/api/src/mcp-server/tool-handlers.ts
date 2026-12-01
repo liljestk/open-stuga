@@ -11,7 +11,7 @@ import {
   summarizeMcpProperty,
   summarizeMcpPropertyArea,
 } from "./validation.js";
-import { forecastMeasurement, temperatureHumidityForecast } from "../analytics/forecast/measurement-forecast.js";
+import { forecastMeasurement, temperatureHumidityForecast, withForecastMeasurementScope } from "../analytics/forecast/measurement-forecast.js";
 import { MOCK_SCENARIOS } from "../demo/mock-engine.js";
 import { getHouseWeather } from "./weather-tools.js";
 import { measurementSnapshot } from "./history-tools.js";
@@ -116,12 +116,15 @@ export function createToolHandlers(runtime: McpRuntime): Record<string, ToolHand
     summarize_home_measurements: (args) => homeMeasurementSummary(runtime, args),
     query_analytics: (args, signal) => queryAnalytics(runtime, args, signal),
     get_measurement_coverage: (args, signal) => measurementCoverage(runtime, args, signal),
-    forecast_measurement: (args) => {
+    forecast_measurement: (args, signal) => {
       const sensorId = requiredToolString(args, "sensorId");
       const metric = requiredToolString(args, "metric");
       requireMcpMeasurementTarget(database, sensorId, metric);
       const hours = mcpBoundedInteger(args.hours, "hours", 12, 1, 168);
-      return forecastMeasurement(database, { sensorId, metric, hours, telemetryReader }).then((result) => result.points);
+      return runtime.analyticsWorkLimiter.run("measurement-forecast", () =>
+        withForecastMeasurementScope(runtime, signal, async (scope) => (
+          await forecastMeasurement(database, { sensorId, metric, hours, telemetryReader, ...scope })
+        ).points), signal);
     },
     get_sensor_snapshot: (args) => {
       const sensorId = requiredToolString(args, "sensorId");
@@ -130,11 +133,13 @@ export function createToolHandlers(runtime: McpRuntime): Record<string, ToolHand
       return { ...sensor, reading: database.getLatestReading(sensorId) };
     },
     query_history: (args) => querySensorHistory(runtime, args),
-    forecast_sensor: (args) => {
+    forecast_sensor: (args, signal) => {
       const sensorId = requiredToolString(args, "sensorId");
       requireMcpSensor(database, sensorId);
       const hours = mcpBoundedInteger(args.hours, "hours", 12, 1, 168);
-      return temperatureHumidityForecast(database, { sensorId, hours, telemetryReader });
+      return runtime.analyticsWorkLimiter.run("forecast-series", () =>
+        withForecastMeasurementScope(runtime, signal, (scope) =>
+          temperatureHumidityForecast(database, { sensorId, hours, telemetryReader, ...scope })), signal);
     },
     list_active_alerts: () => database.listAlertEvents(200, true),
     list_alert_rules: () => database.listAlertRules(),

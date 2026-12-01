@@ -37,4 +37,15 @@ describe("ForecastNotes", () => {
     const { container } = render(<I18nProvider><ForecastNotes sensors={[]} evaluations={{}} /></I18nProvider>);
     expect(container.textContent).toBe("");
   });
+
+  it.each([
+    ["storage-unready", /check the prepared stores, then refresh/i],
+    ["mode-changed", /reload Stugu/i],
+  ] as const)("gives a recovery action for %s and hides old forecast notes", (blockingIssue, message) => {
+    const sensor = { id: "living", name: "Living room" } as Sensor;
+    render(<I18nProvider><ForecastNotes sensors={[sensor]} evaluations={{ living: evaluation("living", {}) }}
+      blockingIssue={blockingIssue} /></I18nProvider>);
+    expect(screen.getByRole("alert").textContent).toMatch(message);
+    expect(screen.queryByRole("list", { name: "Forecast quality" })).toBeNull();
+  });
 });

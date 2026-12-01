@@ -326,8 +326,9 @@ export function DataAnalyticsPage(props: Readonly<DataAnalyticsPageProps>) {
     sensors: selectedSensors,
     enabled: forecastsEnabled,
   });
-  const chartForecasts = forecastsEnabled ? forecastQuery.data?.forecasts ?? NO_FORECASTS : NO_FORECASTS;
-  const forecastEvaluations = forecastsEnabled ? forecastQuery.data?.evaluations ?? NO_EVALUATIONS : NO_EVALUATIONS;
+  const forecastData = forecastsEnabled ? forecastQuery.data : undefined;
+  const chartForecasts = forecastData?.forecasts ?? NO_FORECASTS;
+  const forecastEvaluations = forecastData?.evaluations ?? NO_EVALUATIONS;
   const thresholdMs = chartGapThresholdMs(range);
   const visibleSensorGaps = useMemo(() => selectedSensors.flatMap((sensor) => {
     if (!sensor.enabled) return [];
@@ -512,7 +513,8 @@ export function DataAnalyticsPage(props: Readonly<DataAnalyticsPageProps>) {
                 onWeatherObservationsVisible={selectWeatherObservationsVisible}
                 onWeatherForecastVisible={selectWeatherForecastVisible}
               /> : <div className="empty-state">{t("common.noData")}</div>}
-              <ForecastNotes evaluations={forecastEvaluations} sensors={metricSensors} />
+              <ForecastNotes evaluations={forecastEvaluations} sensors={metricSensors}
+                blockingIssue={forecastData?.blockingIssue ?? null} />
             </div>}
           </details>
         </div>

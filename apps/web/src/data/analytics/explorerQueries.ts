@@ -20,6 +20,12 @@ import { useCancelInactiveQuery } from "../useCancelInactiveQuery";
 const FORECAST_REUSE_MS = 5 * 60_000;
 const FORECAST_CONCURRENCY = 2;
 
+function forecastBlockingIssue(errors: Set<string>) {
+  if (errors.has("ANALYTICS_DATA_MODE_MISMATCH")) return "mode-changed" as const;
+  if (errors.has("ANALYTICS_VERIFIED_STORAGE_UNREADY")) return "storage-unready" as const;
+  return null;
+}
+
 export interface ExplorerContext {
   outdoorHistory: OutdoorTemperatureSample[];
   sensorGaps: SensorDataGap[];
@@ -140,6 +146,7 @@ export function useExplorerForecastsQuery(input: {
     queryFn: async ({ signal }) => {
       const forecasts: MeasurementForecasts = {};
       const evaluations: Record<string, MeasurementForecastEvaluation> = {};
+      const errors = new Set<string>();
       const queue = input.sensors.filter((sensor) => sensor.enabled);
       let cursor = 0;
       const worker = async () => {
@@ -150,13 +157,14 @@ export function useExplorerForecastsQuery(input: {
             const result = await api.measurementForecastWithEvaluation({ sensorId: sensor.id, metric: input.metric, hours: 12, signal });
             forecasts[sensor.id] = { [input.metric]: result.forecast };
             if (result.evaluation) evaluations[sensor.id] = result.evaluation;
-          } catch {
-            // Forecasts are optional supporting evidence; observed history remains usable.
+          } catch (error) {
+            if (error instanceof ApiRequestError && error.code) errors.add(error.code);
           }
         }
       };
       await Promise.all(Array.from({ length: Math.min(FORECAST_CONCURRENCY, queue.length) }, worker));
-      return { forecasts, evaluations };
+      const blockingIssue = forecastBlockingIssue(errors);
+      return blockingIssue ? { forecasts: {}, evaluations: {}, blockingIssue } : { forecasts, evaluations, blockingIssue };
     },
     enabled: input.enabled,
     staleTime: FORECAST_REUSE_MS,

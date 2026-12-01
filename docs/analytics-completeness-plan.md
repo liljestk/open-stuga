@@ -209,6 +209,14 @@ and verified reads for climate, recovery, energy meters and outdoor history
 in its saved HTTP results and live MCP tool. Configured opening events and
 operator maintenance records retain their existing evidence rules.
 
+Staged sensor forecasts use verified hourly measurements, observed outdoor
+history and a recent verified anchor in the active mode. The verified model
+trains on closed hours and retains daily evaluations separately from
+compatibility. Changes to closed-hour evidence invalidate forecast reuse.
+HTTP and read-only MCP forecast entry points check storage readiness and reject
+an in-flight mode change. Analytics diagnostics scope its forecast evidence
+to the same mode. The future weather forecast remains provider input.
+
 Still to implement:
 
 - Finish the SQLite/Timescale inventory and coordinated migration of

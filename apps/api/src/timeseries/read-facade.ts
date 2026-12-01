@@ -530,7 +530,7 @@ export class HybridTelemetryReader {
     }
     if (metrics.length > 5) throw new RangeError("thermal history supports at most 5 metrics");
     const readLocal = async (): Promise<MeasurementSample[]> => {
-      if (metrics.every(metric => metric === "temperature" || metric === "humidity")) {
+      if (dataMode !== undefined || metrics.every(metric => metric === "temperature" || metric === "humidity")) {
         return this.#local.thermalMeasurementHistoryAsync({
           ...query, metrics, bucketMinutes, limitPerMetric,
         });
@@ -539,7 +539,6 @@ export class HybridTelemetryReader {
         (await this.#local.measurementWindowAsync({
           sensorIds: [query.sensorId], metrics, from: query.from, to: query.to,
           limit: MAX_WINDOW_LIMIT, ...withSignal(query.signal),
-          ...(dataMode === undefined ? {} : { dataMode }),
         })).filter((sample) => sample.quality !== "stale" && sample.source !== "replay"),
         bucketMinutes * 60,
       );

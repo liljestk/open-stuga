@@ -17,6 +17,12 @@ interface MeasurementInsertOptions {
   deferDerivedInvalidation?: boolean;
 }
 
+interface VerifiedMeasurementAnchor {
+  dataMode: DataMode;
+  from: string;
+  to: string;
+}
+
 declare module "../core.js" {
   interface DatabaseInternals {
     insertMeasurementSample(sample: MeasurementSample, options: MeasurementInsertOptions): boolean;
@@ -25,7 +31,7 @@ declare module "../core.js" {
             enqueueAlertEvaluation?: boolean;
         }): MeasurementSample[];
     latestMeasurementSamples(houseId?: string): MeasurementSample[];
-    getLatestMeasurementSample(sensorId: string, metric: string): MeasurementSample | null;
+    getLatestMeasurementSample(sensorId: string, metric: string, scope?: VerifiedMeasurementAnchor): MeasurementSample | null;
     measurementSampleAtOrBefore(sensorId: string, metric: string, source: SensorDataGapSource, timestamp: string): MeasurementSample | null;
     measurementHistory(sensorId: string, metric: string, from: string, to: string, limit?: number,
       before?: { timestamp: string; source: string }): MeasurementSample[];
@@ -51,7 +57,7 @@ declare module "../core.js" {
             nextCursor: string | null;
         };
     thermalTemperatureHistory(query: ThermalHistoryWindowQuery): MeasurementSample[];
-    thermalClimateHistory(query: ThermalHistoryWindowQuery): MeasurementSample[];
+    thermalClimateHistory(query: ThermalHistoryWindowQuery & { metrics?: readonly string[] }): MeasurementSample[];
     latestMeasurementTimestamp(sensorId: string, metric: string, source: SensorDataGapSource): string | null;
   }
 
@@ -61,7 +67,7 @@ declare module "../core.js" {
             enqueueAlertEvaluation?: boolean;
         }): MeasurementSample[];
     latestMeasurementSamples(houseId?: string): MeasurementSample[];
-    getLatestMeasurementSample(sensorId: string, metric: string): MeasurementSample | null;
+    getLatestMeasurementSample(sensorId: string, metric: string, scope?: VerifiedMeasurementAnchor): MeasurementSample | null;
     measurementSampleAtOrBefore(sensorId: string, metric: string, source: SensorDataGapSource, timestamp: string): MeasurementSample | null;
     measurementHistory(sensorId: string, metric: string, from: string, to: string, limit?: number,
       before?: { timestamp: string; source: string }): MeasurementSample[];
@@ -87,7 +93,7 @@ declare module "../core.js" {
             nextCursor: string | null;
         };
     thermalTemperatureHistory(query: ThermalHistoryWindowQuery): MeasurementSample[];
-    thermalClimateHistory(query: ThermalHistoryWindowQuery): MeasurementSample[];
+    thermalClimateHistory(query: ThermalHistoryWindowQuery & { metrics?: readonly string[] }): MeasurementSample[];
     latestMeasurementTimestamp(sensorId: string, metric: string, source: SensorDataGapSource): string | null;
   }
 }
@@ -166,11 +172,14 @@ registerDatabaseMethods({
         .all(...(houseId ? [houseId] : [])) as unknown as MeasurementSampleRow[];
       return rows.map(measurementSampleFromRow);
     },
-  getLatestMeasurementSample(sensorId: string, metric: string): MeasurementSample | null {
+  getLatestMeasurementSample(sensorId: string, metric: string, scope?: VerifiedMeasurementAnchor): MeasurementSample | null {
       if (!this.getSensor(sensorId)) return null;
+      const verifiedFilter = scope ? "AND data_mode = ? AND timestamp BETWEEN ? AND ? AND quality IN ('good', 'estimated') AND source <> 'replay'" : "";
+      const parameters = scope ? [scope.dataMode, scope.from, scope.to] : [];
       const row = this.db.prepare(`SELECT sensor_id, metric, value, canonical_unit, timestamp, source, quality
-        FROM ${sqliteMeasurementReadSource(this.db)} WHERE sensor_id = ? AND metric = ? ORDER BY timestamp DESC, id DESC LIMIT 1`)
-        .get(sensorId, metric) as unknown as MeasurementSampleRow | undefined;
+        FROM ${sqliteMeasurementReadSource(this.db, scope?.dataMode)} WHERE sensor_id = ? AND metric = ? ${verifiedFilter}
+        ORDER BY timestamp DESC, id DESC LIMIT 1`)
+        .get(sensorId, metric, ...parameters) as unknown as MeasurementSampleRow | undefined;
       return row ? measurementSampleFromRow(row) : null;
     },
   measurementSampleAtOrBefore(
@@ -512,8 +521,8 @@ registerDatabaseMethods({
      * humidity out of the requested evidence window.
      */
   thermalClimateHistory({
-      sensorId, from, to, bucketMinutes = 5, limitPerMetric = 5_000, dataMode,
-    }: ThermalHistoryWindowQuery): MeasurementSample[] {
+      sensorId, from, to, bucketMinutes = 5, limitPerMetric = 5_000, dataMode, metrics = ["temperature", "humidity"],
+    }: ThermalHistoryWindowQuery & { metrics?: readonly string[] }): MeasurementSample[] {
       if (!this.getSensor(sensorId)) return [];
       if (!Number.isInteger(bucketMinutes) || bucketMinutes < 1 || bucketMinutes > 60) {
         throw new ClimateDataValidationError(400, "INVALID_BUCKET_SIZE", "Climate bucket size must be 1 to 60 minutes");
@@ -532,7 +541,7 @@ registerDatabaseMethods({
             quality,
             CASE quality WHEN 'estimated' THEN 0.25 ELSE 1.0 END AS sample_weight
           FROM ${sqliteMeasurementReadSource(this.db, dataMode)}
-          WHERE sensor_id = ? AND metric IN ('temperature', 'humidity')
+          WHERE sensor_id = ? AND metric IN (SELECT value FROM json_each(?))
             AND timestamp >= ? AND timestamp <= ?
             AND quality <> 'stale' AND source <> 'replay'
             ${dataMode === undefined ? "" : "AND data_mode = ?"}
@@ -556,7 +565,8 @@ registerDatabaseMethods({
         SELECT metric, bucket_epoch, value, canonical_unit, source, has_good
         FROM ranked WHERE bucket_rank <= ?
         ORDER BY bucket_epoch ASC, metric ASC`)
-        .all(bucketSeconds, bucketSeconds, sensorId, from, to, ...(dataMode === undefined ? [] : [dataMode]), limitPerMetric) as unknown as Array<{
+        .all(bucketSeconds, bucketSeconds, sensorId, JSON.stringify(metrics), from, to,
+          ...(dataMode === undefined ? [] : [dataMode]), limitPerMetric) as unknown as Array<{
           metric: MeasurementSample["metric"];
           bucket_epoch: number;
           value: number;
