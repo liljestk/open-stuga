@@ -17,10 +17,12 @@ declare module "../core.js" {
 
 registerDatabaseMethods({
   measurementBoundarySamples(query: MeasurementBoundaryQuery) {
-    const measurements = sqliteMeasurementReadSource(this.db);
-    const filter = "quality IN (SELECT value FROM json_each(?)) AND (? = 0 OR source NOT IN ('mock', 'replay'))";
+    const measurements = sqliteMeasurementReadSource(this.db, query.dataMode);
+    const modeFilter = query.dataMode === undefined ? "" : " AND data_mode = ?";
+    const filter = `quality IN (SELECT value FROM json_each(?)) AND (? = 0 OR source NOT IN ('mock', 'replay'))${modeFilter}`;
     const qualities = JSON.stringify(query.qualities);
     const synthetic = query.excludeSynthetic ? 1 : 0;
+    const parameters = query.dataMode === undefined ? [qualities, synthetic] : [qualities, synthetic, query.dataMode];
     // Indexed predecessor and exact-end seeks. Keep every simultaneous source
     // at the predecessor timestamp so raw conflicts remain explicit.
     const rows = this.db.prepare(`WITH predecessor AS (
@@ -35,9 +37,9 @@ registerDatabaseMethods({
       SELECT sensor_id,metric,value,canonical_unit,timestamp,source,quality
       FROM ${measurements}
       WHERE sensor_id = ? AND metric = 'energy' AND metric = ? AND timestamp = ? AND ${filter}`)
-      .all(query.sensorId, query.metric, query.from, qualities, synthetic,
-        query.sensorId, query.metric, qualities, synthetic,
-        query.sensorId, query.metric, query.to, qualities, synthetic) as unknown as MeasurementSampleRow[];
+      .all(query.sensorId, query.metric, query.from, ...parameters,
+        query.sensorId, query.metric, ...parameters,
+        query.sensorId, query.metric, query.to, ...parameters) as unknown as MeasurementSampleRow[];
     return rows.map(measurementSampleFromRow);
   },
 });

@@ -1,4 +1,5 @@
 import type {
+  DataMode,
   MeasurementSample,
   OpeningStateObservation,
   OutdoorConditions,
@@ -106,6 +107,13 @@ export function archivedMeasurement(record: MeasurementSampleRecord): Measuremen
     source: record.source as MeasurementSample["source"],
     quality: record.quality as MeasurementSample["quality"],
   };
+}
+
+export function archivedMeasurements(records: MeasurementSampleRecord[], dataMode?: DataMode): MeasurementSample[] {
+  if (dataMode !== undefined && records.some((record) => record.dataMode !== dataMode)) {
+    throw new Error("Archive read returned measurements without the requested verified data mode");
+  }
+  return records.map(archivedMeasurement);
 }
 
 export function archivedReading(record: LegacyReadingRecord): Reading {

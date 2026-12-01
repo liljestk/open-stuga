@@ -113,6 +113,8 @@ export interface MeasurementBoundaryQuery extends QueryControl {
   to: string;
   qualities: string[];
   excludeSynthetic?: boolean;
+  /** Excludes other modes and measurements without verified lineage before selecting an anchor. */
+  dataMode?: DataMode;
 }
 
 export type PowerCostAggregateQuery = EnergyCostAggregateQuery;

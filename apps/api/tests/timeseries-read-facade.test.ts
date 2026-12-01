@@ -752,6 +752,25 @@ describe("HybridTelemetryReader", () => {
     expect(batch).toHaveBeenCalledOnce();
   });
 
+  it("rejects unverified archive anchors and discards a pending demo anchor after live activation", async () => {
+    let live = false;
+    const anchors = vi.fn()
+      .mockResolvedValueOnce([measurement(FROM, 50)])
+      .mockImplementationOnce(async () => {
+        await Promise.resolve();
+        live = true;
+        return [{ ...measurement(FROM, 21, "mock"), dataMode: "demo" as const }];
+      });
+    const local = localReader({ isRealDataMode: () => live });
+    const reader = new HybridTelemetryReader({
+      local, archive: { ...archiveReader(), measurementBoundarySamples: anchors },
+    });
+    const query = { sensorId: "sensor-a", metric: "energy" as const, from: FROM, to: TO, dataMode: "demo" as const, qualities: ["good"] };
+    await expect(reader.measurementBoundarySamples(query)).resolves.toMatchObject({ records: [], provenance: { archiveState: "failed" } });
+    await expect(reader.measurementBoundarySamples(query)).rejects.toMatchObject({ status: 409, code: "ANALYTICS_DATA_MODE_MISMATCH" });
+    expect(local.measurementBoundarySamples).toHaveBeenCalledWith(expect.objectContaining({ dataMode: "demo" }));
+  });
+
   it("serves the archive when the synchronous local window read itself fails", async () => {
     // The regression this guards: a 30-day window sort exhausted the hardened
     // container's SQLite spill space and the raw SQLITE_FULL error ended the

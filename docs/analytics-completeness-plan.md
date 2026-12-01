@@ -177,6 +177,12 @@ activation wins the race. The explorer clears demo results and their export
 actions on this conflict. Reloading keeps the selected scope and requests
 live data.
 
+Verified Analytics execution now carries the same mode through coverage,
+archive rollups, raw fallback and energy or power boundary reads. Both stores
+filter lineage before selecting a predecessor or exact-end counter reading.
+Mixed-lineage fixtures verify agreement between archive rollups and raw
+fallback. Production Analytics still uses compatibility reads pending cutover.
+
 Still to implement:
 
 - Finish the SQLite/Timescale inventory and coordinated migration of

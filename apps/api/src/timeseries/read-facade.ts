@@ -39,7 +39,7 @@ import type {
   ThermalMeasurementHistoryQuery,
 } from "./types.js";
 import { bucketLegacyReadings, bucketMeasurementSamples } from "./read-buckets.js";
-import { archivedElectricityPrice, archivedMeasurement, archivedOpeningState, archivedOutdoor, archivedReading, compareElectricityPrices, compareMeasurements, compareOpeningStates, compareOutdoor, compareReadings, electricityPriceKey, measurementKey, mergeMeasurementCoverage, openingStateIdentityKey, openingStateKey, outdoorKey, readingKey } from "./read-records.js";
+import { archivedElectricityPrice, archivedMeasurement, archivedMeasurements, archivedOpeningState, archivedOutdoor, archivedReading, compareElectricityPrices, compareMeasurements, compareOpeningStates, compareOutdoor, compareReadings, electricityPriceKey, measurementKey, mergeMeasurementCoverage, openingStateIdentityKey, openingStateKey, outdoorKey, readingKey } from "./read-records.js";
 import {
   DEFAULT_HISTORY_LIMIT,
   DEFAULT_WINDOW_LIMIT,
@@ -296,17 +296,21 @@ export class HybridTelemetryReader {
   }
 
   async measurementBoundarySamples(query: MeasurementBoundaryQuery): Promise<HybridTelemetryReadResult<MeasurementSample> | null> {
+    const { dataMode } = query;
+    this.#assertReadDataMode(dataMode);
     const scoped = { ...query, excludeSynthetic: this.#local.isRealDataMode() };
-    return this.#read({
+    const result = await this.#read({
       family: "measurement", from: query.from, to: query.to, limit: MAX_HISTORY_LIMIT,
       local: () => this.#local.measurementBoundarySamples(scoped),
       signal: query.signal,
       archiveRead: async () => {
         if (!this.#archive?.measurementBoundarySamples) throw new Error("Archive boundary reads unavailable");
-        return (await this.#archive.measurementBoundarySamples(scoped)).map(archivedMeasurement);
+        return archivedMeasurements(await this.#archive.measurementBoundarySamples(scoped), dataMode);
       },
       key: measurementKey, compare: compareMeasurements,
     });
+    this.#assertReadDataMode(dataMode);
+    return result;
   }
 
   async measurementHistoryBucketed(
@@ -622,11 +626,7 @@ export class HybridTelemetryReader {
       archiveRead: async () => {
         if (sensorIds.length === 0 || metrics.length === 0) return [];
         if (this.#archive!.measurementWindow) {
-          const records = await this.#archive!.measurementWindow(windowQuery);
-          if (dataMode !== undefined && records.some((record) => record.dataMode !== dataMode)) {
-            throw new Error("Archive read returned measurements without the requested verified data mode");
-          }
-          return records.map(archivedMeasurement);
+          return archivedMeasurements(await this.#archive!.measurementWindow(windowQuery), dataMode);
         }
         if (dataMode !== undefined) throw new Error("Mode-scoped archive windows are unavailable");
         const series = sensorIds.flatMap((sensorId) => metrics.map((metric) => ({ sensorId, metric })));
