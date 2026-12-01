@@ -518,6 +518,8 @@ export class HybridTelemetryReader {
     const metrics = unique(query.metrics);
     const bucketMinutes = positiveLimit(query.bucketMinutes, 5, 60);
     const limitPerMetric = positiveLimit(query.limitPerMetric, 5_000, 20_000);
+    const { dataMode } = query;
+    this.#assertReadDataMode(dataMode);
     if (metrics.length === 0) {
       return this.#localOnly({
         limit: 1,
@@ -536,75 +538,76 @@ export class HybridTelemetryReader {
         (await this.#local.measurementWindowAsync({
           sensorIds: [query.sensorId], metrics, from: query.from, to: query.to,
           limit: MAX_WINDOW_LIMIT, ...withSignal(query.signal),
+          ...(dataMode === undefined ? {} : { dataMode }),
         })).filter((sample) => sample.quality !== "stale" && sample.source !== "replay"),
         bucketMinutes * 60,
       );
     };
-    return this.#read({
+    const result = await this.#read({
       family: "measurement",
       from: query.from,
       to: query.to,
       limit: limitPerMetric * metrics.length,
       local: readLocal,
       signal: query.signal,
-      archiveRead: async () => {
-        try {
-          if (!this.#archive!.thermalMeasurementHistory) {
-            throw new Error("Thermal rollup reads are unavailable");
-          }
-          return (await this.#archive!.thermalMeasurementHistory({
-            ...query,
-            metrics,
-            bucketMinutes,
-            limitPerMetric,
-            excludeSynthetic: this.#local.isRealDataMode(),
-          })).map(archivedMeasurement);
-        } catch (error) {
-          const cancellation = aborted(query.signal);
-          if (cancellation) throw cancellation;
-          this.#requestReconciliation();
-          let raw: MeasurementSampleRecord[];
-          if (this.#archive!.measurementWindow) {
-            raw = await this.#archive!.measurementWindow({
-              sensorIds: [query.sensorId],
-              metrics,
-              from: query.from,
-              to: query.to,
-              limit: MAX_WINDOW_LIMIT,
-              ...withSignal(query.signal),
-              ...(query.timeoutMs === undefined ? {} : { timeoutMs: query.timeoutMs }),
-            });
-            if (raw.length >= MAX_WINDOW_LIMIT) throw error;
-          } else {
-            const pages = await mapWithConcurrency(metrics, this.#archiveWindowConcurrency, (metric) => (
-              this.#archive!.measurementHistory({
-                sensorId: query.sensorId,
-                metric,
-                from: query.from,
-                to: query.to,
-                limit: MAX_HISTORY_LIMIT,
-                ...withSignal(query.signal),
-                ...(query.timeoutMs === undefined ? {} : { timeoutMs: query.timeoutMs }),
-              })
-            ));
-            if (pages.some((page) => page.length >= MAX_HISTORY_LIMIT)) throw error;
-            raw = pages.flat();
-          }
-          const realMode = this.#local.isRealDataMode();
-          return qualityWeightedThermalBuckets(
-            raw.map(archivedMeasurement).filter((sample) => (
-              (sample.quality === "good" || sample.quality === "estimated")
-              && sample.source !== "replay"
-              && (!realMode || !isSyntheticSource(sample.source))
-            )),
-            bucketMinutes,
-            limitPerMetric,
-          );
-        }
-      },
+      archiveRead: () => this.#archiveThermalHistory({ ...query, metrics, bucketMinutes, limitPerMetric }),
       key: (record) => JSON.stringify([record.sensorId, record.metric, record.timestamp]),
       compare: compareMeasurements,
     });
+    this.#assertReadDataMode(dataMode);
+    return result;
+  }
+
+  async #archiveThermalHistory(
+    query: ThermalMeasurementHistoryQuery & { bucketMinutes: number; limitPerMetric: number },
+  ): Promise<MeasurementSample[]> {
+    try {
+      if (!this.#archive!.thermalMeasurementHistory) {
+        throw new Error("Thermal rollup reads are unavailable");
+      }
+      const records = await this.#archive!.thermalMeasurementHistory({
+        ...query,
+        excludeSynthetic: this.#local.isRealDataMode(),
+      });
+      return archivedMeasurements(records, query.dataMode);
+    } catch (error) {
+      query.signal?.throwIfAborted();
+      this.#requestReconciliation();
+      const raw = await this.#rawArchiveThermalHistory(query, error);
+      const realMode = this.#local.isRealDataMode();
+      return qualityWeightedThermalBuckets(
+        archivedMeasurements(raw, query.dataMode).filter((sample) => (
+          (sample.quality === "good" || sample.quality === "estimated")
+          && sample.source !== "replay"
+          && (!realMode || !isSyntheticSource(sample.source))
+        )),
+        query.bucketMinutes,
+        query.limitPerMetric,
+      );
+    }
+  }
+
+  async #rawArchiveThermalHistory(
+    { sensorId, metrics, from, to, dataMode, signal, timeoutMs }: ThermalMeasurementHistoryQuery,
+    rollupError: unknown,
+  ): Promise<MeasurementSampleRecord[]> {
+    const control = {
+      from, to, ...withSignal(signal), ...(timeoutMs === undefined ? {} : { timeoutMs }),
+    };
+    if (this.#archive!.measurementWindow) {
+      const raw = await this.#archive!.measurementWindow({
+        ...control, sensorIds: [sensorId], metrics, limit: MAX_WINDOW_LIMIT,
+        ...(dataMode === undefined ? {} : { dataMode }),
+      });
+      if (raw.length >= MAX_WINDOW_LIMIT) throw rollupError;
+      return raw;
+    }
+    if (dataMode !== undefined) throw rollupError;
+    const pages = await mapWithConcurrency(metrics, this.#archiveWindowConcurrency, (metric) => (
+      this.#archive!.measurementHistory({ ...control, sensorId, metric, limit: MAX_HISTORY_LIMIT })
+    ));
+    if (pages.some((page) => page.length >= MAX_HISTORY_LIMIT)) throw rollupError;
+    return pages.flat();
   }
 
   async measurementWindow(query: MeasurementWindowQuery): Promise<HybridTelemetryReadResult<MeasurementSample>> {

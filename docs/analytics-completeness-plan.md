@@ -197,6 +197,14 @@ the same storage check and keep the mode captured at run start. A failed
 verified archive read stops delivery instead of sending a partial file to
 the NAS or cloud destination.
 
+The thermal history reader can weight and bucket verified observations in
+SQLite and Timescale. Certified archive days and raw reads use the same
+mode and quality filters. The MCP thermal simulation, isolation and moisture
+response tools use that scope for indoor calibration in staging. Isolation
+and moisture comparison also scope the history used to select sensors.
+The HTTP thermal routes and durable artifact worker still need to adopt
+this scope.
+
 Still to implement:
 
 - Finish the SQLite/Timescale inventory and coordinated migration of

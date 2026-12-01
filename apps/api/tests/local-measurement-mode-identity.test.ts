@@ -16,6 +16,36 @@ function samples(database: ClimateDatabase): { sample: MeasurementSample; oldId:
 }
 
 describe("staged SQLite measurement mode identity", () => {
+  it("scopes single and paired thermal buckets before weighting or applying per-metric limits", () => {
+    const database = new ClimateDatabase(":memory:");
+    try {
+      const { sample } = samples(database);
+      prepareMeasurementModeIdentity(database.db);
+      const to = "2026-01-20T08:06:00.000Z";
+      const humidity = { ...sample, metric: "humidity", canonicalUnit: "%", value: 45 };
+      database.insertMeasurementSamples([
+        sample,
+        { ...sample, timestamp: "2026-01-20T08:01:00.000Z", value: 25, quality: "estimated" },
+        humidity,
+      ]);
+      database.db.prepare(`INSERT INTO measurement_samples
+        (sensor_id,metric,timestamp,source,value,canonical_unit,quality) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+        .run(sample.sensorId, sample.metric, to, sample.source, 39, sample.canonicalUnit, sample.quality);
+      const query = { sensorId: sample.sensorId, from: sample.timestamp, to, limitPerMetric: 1 };
+      expect(database.thermalTemperatureHistory(query).map(({ value }) => value)).toEqual([39]);
+      expect(database.thermalTemperatureHistory({ ...query, dataMode: "live" })).toMatchObject([
+        { metric: "temperature", value: 21.8, quality: "good" },
+      ]);
+      expect(database.thermalClimateHistory({ ...query, dataMode: "live" })).toMatchObject([
+        { metric: "humidity", value: 45, quality: "good" },
+        { metric: "temperature", value: 21.8, quality: "good" },
+      ]);
+      expect(database.thermalClimateHistory({ ...query, dataMode: "demo" })).toEqual([]);
+    } finally {
+      database.close();
+    }
+  });
+
   it("prices prepared local energy and power using the verified predecessor and observations", () => {
     const database = new ClimateDatabase(":memory:");
     try {

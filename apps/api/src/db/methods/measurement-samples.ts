@@ -452,7 +452,7 @@ registerDatabaseMethods({
      * Node calibration loop or consumes the raw-row limit before covering 7 days.
      */
   thermalTemperatureHistory({
-      sensorId, from, to, bucketMinutes = 5, limitPerMetric: limit = 5_000,
+      sensorId, from, to, bucketMinutes = 5, limitPerMetric: limit = 5_000, dataMode,
     }: ThermalHistoryWindowQuery): MeasurementSample[] {
       if (!this.getSensor(sensorId)) return [];
       if (!Number.isInteger(bucketMinutes) || bucketMinutes < 1 || bucketMinutes > 60) {
@@ -470,9 +470,10 @@ registerDatabaseMethods({
             source,
             quality,
             CASE quality WHEN 'estimated' THEN 0.25 ELSE 1.0 END AS sample_weight
-          FROM ${sqliteMeasurementReadSource(this.db)}
+          FROM ${sqliteMeasurementReadSource(this.db, dataMode)}
           WHERE sensor_id = ? AND metric = 'temperature' AND timestamp >= ? AND timestamp <= ?
             AND quality <> 'stale' AND source <> 'replay'
+            ${dataMode === undefined ? "" : "AND data_mode = ?"}
         ), recent_buckets AS (
           SELECT
             bucket_epoch,
@@ -488,7 +489,7 @@ registerDatabaseMethods({
         )
         SELECT bucket_epoch, value, canonical_unit, source, has_good
         FROM recent_buckets ORDER BY bucket_epoch ASC`)
-        .all(bucketSeconds, bucketSeconds, sensorId, from, to, limit) as unknown as Array<{
+        .all(bucketSeconds, bucketSeconds, sensorId, from, to, ...(dataMode === undefined ? [] : [dataMode]), limit) as unknown as Array<{
           bucket_epoch: number;
           value: number;
           canonical_unit: string;
@@ -511,7 +512,7 @@ registerDatabaseMethods({
      * humidity out of the requested evidence window.
      */
   thermalClimateHistory({
-      sensorId, from, to, bucketMinutes = 5, limitPerMetric = 5_000,
+      sensorId, from, to, bucketMinutes = 5, limitPerMetric = 5_000, dataMode,
     }: ThermalHistoryWindowQuery): MeasurementSample[] {
       if (!this.getSensor(sensorId)) return [];
       if (!Number.isInteger(bucketMinutes) || bucketMinutes < 1 || bucketMinutes > 60) {
@@ -530,10 +531,11 @@ registerDatabaseMethods({
             source,
             quality,
             CASE quality WHEN 'estimated' THEN 0.25 ELSE 1.0 END AS sample_weight
-          FROM ${sqliteMeasurementReadSource(this.db)}
+          FROM ${sqliteMeasurementReadSource(this.db, dataMode)}
           WHERE sensor_id = ? AND metric IN ('temperature', 'humidity')
             AND timestamp >= ? AND timestamp <= ?
             AND quality <> 'stale' AND source <> 'replay'
+            ${dataMode === undefined ? "" : "AND data_mode = ?"}
         ), aggregated AS (
           SELECT
             metric,
@@ -554,7 +556,7 @@ registerDatabaseMethods({
         SELECT metric, bucket_epoch, value, canonical_unit, source, has_good
         FROM ranked WHERE bucket_rank <= ?
         ORDER BY bucket_epoch ASC, metric ASC`)
-        .all(bucketSeconds, bucketSeconds, sensorId, from, to, limitPerMetric) as unknown as Array<{
+        .all(bucketSeconds, bucketSeconds, sensorId, from, to, ...(dataMode === undefined ? [] : [dataMode]), limitPerMetric) as unknown as Array<{
           metric: MeasurementSample["metric"];
           bucket_epoch: number;
           value: number;

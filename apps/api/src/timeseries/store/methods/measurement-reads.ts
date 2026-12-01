@@ -1,4 +1,5 @@
 import type { QueryResultRow } from "pg";
+import type { DataMode } from "@climate-twin/contracts";
 import { MEASUREMENT_ANALYTICS_BUCKETS, MEASUREMENT_BUCKETS, measurementAnalyticsAggregateName, qualifiedName, type MeasurementAnalyticsBaseBucket } from "../../schema.js";
 import type { ArchiveMeasurementCoverageRecord, MeasurementBucketQuery, MeasurementBucketRecord, MeasurementCoverageQuery, MeasurementGapQuery, MeasurementGapRecord, MeasurementHistoryBucketedQuery, MeasurementHistoryQuery, MeasurementSampleRecord, MeasurementWindowQuery, ThermalMeasurementHistoryQuery, QueryControl } from "../../types.js";
 import { LatestMeasurementFilter, MeasurementBucketRow, MeasurementCoverageRow, MeasurementRow, SqlValue } from "../support/row-types.js";
@@ -20,6 +21,7 @@ interface MeasurementGapRow {
 }
 
 interface ThermalMeasurementRow extends QueryResultRow {
+  data_mode?: DataMode;
   sensor_id: string;
   metric: string;
   value: number | null;
@@ -75,6 +77,30 @@ async function readCompatibilityAggregate<Row>(store: TimeseriesStoreInternals, 
     }
   }
   return read("canonical-raw");
+}
+
+async function readVerifiedThermalHistory(store: TimeseriesStoreInternals, {
+  query, base, values, dataMode,
+}: {
+  query: ThermalMeasurementHistoryQuery;
+  base: MeasurementAnalyticsBaseBucket;
+  values: readonly SqlValue[];
+  dataMode: DataMode;
+}) {
+  const scope = "verified";
+  const read = (source: "raw" | "cached") => store.__query<ThermalMeasurementRow>(
+    thermalHistorySql(store.schema, { base, source, scope }), [...values, dataMode], query,
+  );
+  if (Date.parse(query.to) - Date.parse(query.from) >= 86_400_000 && await freshnessReady(store, query, {
+    scope, aggregate: measurementAnalyticsAggregateName(base, scope),
+  })) {
+    try {
+      return await read("cached");
+    } catch (error) {
+      if (postgresErrorCode(error) !== "42P01") throw error;
+    }
+  }
+  return read("raw");
 }
 
 declare module "../core.js" {
@@ -233,11 +259,15 @@ registerTimeseriesStoreMethods({
       const limitPerMetric = positiveInteger(query.limitPerMetric, 5_000, 20_000);
       const base = bucketMinutes === 60 ? "1h" : bucketMinutes % 5 === 0 ? "5m" : "1m";
       const values = [query.sensorId, metrics, query.from, query.to, bucketMinutes, limitPerMetric, query.excludeSynthetic ?? false];
-      const result = await readCompatibilityAggregate(this, {
+      const result = query.dataMode === undefined ? await readCompatibilityAggregate(this, {
         query, base, minimumCacheRangeMs: 86_400_000,
-        read: (source) => this.__query<ThermalMeasurementRow>(thermalHistorySql(this.schema, { base, source }),
-          source === "legacy" ? [...values, MEASUREMENT_ANALYTICS_BUCKETS[base].interval] : values, query),
-      });
+        read: (source) => source === "legacy"
+          ? this.__query<ThermalMeasurementRow>(thermalHistorySql(this.schema, { base, source }),
+            [...values, MEASUREMENT_ANALYTICS_BUCKETS[base].interval], query)
+          : this.__query<ThermalMeasurementRow>(thermalHistorySql(this.schema, {
+            base, source: source === "canonical-cached" ? "cached" : "raw", scope: "canonical",
+          }), values, query),
+      }) : await readVerifiedThermalHistory(this, { query, base, values, dataMode: query.dataMode });
       if (result.rows.some((row) => !row.coverage_complete)) {
         throw new Error("Telemetry rollups are still materializing the requested thermal history");
       }
@@ -250,6 +280,7 @@ registerTimeseriesStoreMethods({
         source: row.source!,
         quality: row.quality!,
         metadata: row.metadata ?? {},
+        ...(row.data_mode === undefined ? {} : { data_mode: row.data_mode }),
       })]);
     },
   async measurementWindow(this: TimeseriesStoreInternals, query: MeasurementWindowQuery): Promise<MeasurementSampleRecord[]> {

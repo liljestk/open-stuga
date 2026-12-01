@@ -104,7 +104,7 @@ export function createToolHandlers(runtime: McpRuntime): Record<string, ToolHand
     list_heat_pump_states: (args) => listHeatPumpStates(runtime, args),
     query_heat_pump_history: (args) => heatPumpHistory(runtime, args),
     query_outdoor_temperature_history: (args) => outdoorTemperatureHistory(runtime, args),
-    get_home_moisture_response: (args) => homeMoistureResponse(runtime, args),
+    get_home_moisture_response: (args, signal) => homeMoistureResponse(runtime, args, signal),
     run_thermal_simulation: (args, signal) => thermalSimulation(runtime, args, signal),
     get_house_thermal_isolation: (args, signal) => thermalIsolation(runtime, args, signal),
     list_sensors: (args) => database.listSensors(optionalToolString(args, "houseId")),

@@ -1,19 +1,23 @@
 import { measurementCompatibilityRelation } from "../../telemetry/measurement-compatibility.js";
 import { measurementAnalyticsAggregateName, qualifiedName, type MeasurementAnalyticsBaseBucket } from "../schema.js";
-import { certifiedDayWindowsSql, type CompatibilityAggregateSource } from "./measurement-aggregate-freshness.js";
+import { certifiedDayWindowsSql, type MaterializedMeasurementScope } from "./measurement-aggregate-freshness.js";
 
 const thermalSampleFilter = `sample.quality IN ('good', 'estimated') AND sample.source <> 'replay'
       AND (NOT $7::BOOLEAN OR sample.source <> 'mock')`;
 
-export function thermalHistorySql(schema: string, { base, source }: {
+type ThermalHistorySource =
+  | { source: "legacy"; scope?: never }
+  | { source: "raw" | "cached"; scope: MaterializedMeasurementScope };
+
+export function thermalHistorySql(schema: string, { base, source, scope }: {
   base: MeasurementAnalyticsBaseBucket;
-  source: CompatibilityAggregateSource;
-}): string {
+} & ThermalHistorySource): string {
   const table = qualifiedName(schema, "measurement_samples");
-  const measurements = source === "legacy" ? table : measurementCompatibilityRelation(table, "observed_at");
-  const aggregate = qualifiedName(schema, measurementAnalyticsAggregateName(base, source === "legacy" ? "compatibility" : "canonical"));
-  const sources = source === "canonical-raw" ? rawThermalSources(measurements)
-    : source === "canonical-cached" ? certifiedThermalSources(schema, { measurements, aggregate })
+  const measurements = scope === "canonical" ? measurementCompatibilityRelation(table, "observed_at") : table;
+  const aggregate = qualifiedName(schema, measurementAnalyticsAggregateName(base, scope ?? "compatibility"));
+  const filter = scope === "verified" ? `${thermalSampleFilter} AND sample.data_mode = $8::TEXT` : thermalSampleFilter;
+  const sources = source === "raw" ? rawThermalSources(measurements, filter)
+    : source === "cached" ? certifiedThermalSources(schema, { measurements, aggregate, scope, filter })
     : cachedThermalSources({ measurements, aggregate });
   return `WITH requested_metrics AS (
     SELECT unnest($2::TEXT[]) AS metric
@@ -34,7 +38,7 @@ export function thermalHistorySql(schema: string, { base, source }: {
   )
   SELECT $1::TEXT AS sensor_id, requested.metric, ranked.value, ranked.canonical_unit,
     ranked.observed_at, ranked.source, ranked.quality, ranked.metadata,
-    coverage.complete AS coverage_complete
+    coverage.complete AS coverage_complete${scope === "verified" ? ", $8::TEXT AS data_mode" : ""}
   FROM requested_metrics requested
   JOIN coverage USING (metric)
   LEFT JOIN ranked ON ranked.metric = requested.metric AND ranked.bucket_rank <= $6
@@ -45,20 +49,25 @@ const completeCoverage = `coverage AS (
     SELECT metric, TRUE AS complete FROM requested_metrics
   )`;
 
-function rawThermalSources(measurements: string): string {
+function rawThermalSources(measurements: string, filter: string): string {
   return `${completeCoverage}, source_rows AS (
     SELECT sample.metric, sample.observed_at, sample.value AS sum_value, 1::BIGINT AS sample_count,
       sample.canonical_unit, sample.source, sample.quality
     FROM ${measurements} sample
     WHERE sample.sensor_id = $1 AND sample.metric = ANY($2::TEXT[])
       AND sample.observed_at >= $3::TIMESTAMPTZ AND sample.observed_at <= $4::TIMESTAMPTZ
-      AND ${thermalSampleFilter}
+      AND ${filter}
   )`;
 }
 
-function certifiedThermalSources(schema: string, { measurements, aggregate }: { measurements: string; aggregate: string }): string {
+function certifiedThermalSources(schema: string, { measurements, aggregate, scope, filter }: {
+  measurements: string;
+  aggregate: string;
+  scope: MaterializedMeasurementScope;
+  filter: string;
+}): string {
   const windows = certifiedDayWindowsSql(schema, {
-    scope: "canonical", from: "$3::TIMESTAMPTZ", until: "($4::TIMESTAMPTZ + INTERVAL '1 microsecond')",
+    scope, from: "$3::TIMESTAMPTZ", until: "($4::TIMESTAMPTZ + INTERVAL '1 microsecond')",
   });
   return `${windows}, ${completeCoverage}, source_rows AS (
     SELECT cached.*
@@ -70,7 +79,7 @@ function certifiedThermalSources(schema: string, { measurements, aggregate }: { 
       WHERE sample.sensor_id = $1 AND sample.metric = requested.metric
         AND sample.bucket_start >= day.start_at AND sample.bucket_start < day.end_at
         AND sample.bucket_start >= $3::TIMESTAMPTZ AND sample.bucket_start <= $4::TIMESTAMPTZ
-        AND ${thermalSampleFilter}
+        AND ${filter}
       OFFSET 0
     ) cached
     UNION ALL
@@ -83,7 +92,7 @@ function certifiedThermalSources(schema: string, { measurements, aggregate }: { 
       WHERE sample.sensor_id = $1 AND sample.metric = requested.metric
         AND sample.observed_at >= boundary.raw_from AND sample.observed_at < boundary.raw_to
         AND sample.observed_at >= $3::TIMESTAMPTZ AND sample.observed_at <= $4::TIMESTAMPTZ
-        AND ${thermalSampleFilter}
+        AND ${filter}
       OFFSET 0
     ) uncached
     WHERE boundary.raw_from < boundary.raw_to

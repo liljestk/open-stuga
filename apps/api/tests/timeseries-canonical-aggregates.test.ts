@@ -111,6 +111,12 @@ it("merges certified thermal weights and fixed buckets across a UTC day and a da
     const edge = { ...fixed, bucket: "5m" as const, from: "2026-10-25T00:02Z", to: thermal.to };
     const rawThermal = await store.thermalMeasurementHistory(thermal);
     expect(rawThermal.map(({ value }) => value)).toEqual([19, 45, 20.8, 16, 26]);
+    const verifiedThermal = { ...thermal, dataMode: "live" } as const;
+    const rawVerifiedThermal = await store.thermalMeasurementHistory(verifiedThermal);
+    expect(rawVerifiedThermal.map(({ value }) => value)).toEqual([45, 20.8, 26]);
+    const demoThermal = { ...thermal, dataMode: "demo", excludeSynthetic: false } as const;
+    const rawDemoThermal = await store.thermalMeasurementHistory(demoThermal);
+    expect(rawDemoThermal.map(({ value }) => value)).toEqual([50]);
     const rawWithMock = await store.thermalMeasurementHistory({ ...thermal, excludeSynthetic: false });
     expect(rawWithMock[2]?.value).toBeCloseTo(76 / 2.25);
     const rawFixed = await store.measurementBuckets(fixed);
@@ -120,13 +126,21 @@ it("merges certified thermal weights and fixed buckets across a UTC day and a da
     await db.exec(createCanonicalCollisionsSql("telemetry"));
     await db.query(reconcileCanonicalCollisionsSql("telemetry"), [dayStart, nextDay]);
     for (const base of ["5m", "1d"] as const) await db.exec(materializeFixtureSql(base));
+    await db.exec(materializeFixtureSql("5m", "verified"));
     await db.exec(measurementAggregateFreshnessSql("telemetry", "canonical"));
     await db.exec(`INSERT INTO telemetry.canonical_measurement_aggregate_days (day_start, archive_generation, delete_epoch)
       SELECT '2026-10-25', archive.generation, epoch.revision FROM telemetry.stugu_archive_generation archive
       CROSS JOIN telemetry.canonical_measurement_aggregate_epoch epoch;`);
+    await db.exec(measurementAggregateFreshnessSql("telemetry", "verified"));
+    await db.exec(`INSERT INTO telemetry.verified_measurement_aggregate_days (day_start, archive_generation, delete_epoch)
+      SELECT '2026-10-25', archive.generation, epoch.revision FROM telemetry.stugu_archive_generation archive
+      CROSS JOIN telemetry.verified_measurement_aggregate_epoch epoch;`);
     expect(await store.thermalMeasurementHistory(thermal)).toEqual(rawThermal);
     expect(pool.queries.at(-1)?.text).toContain("fresh_days AS MATERIALIZED");
     expect(await store.thermalMeasurementHistory({ ...thermal, excludeSynthetic: false })).toEqual(rawWithMock);
+    expect(await store.thermalMeasurementHistory(verifiedThermal)).toEqual(rawVerifiedThermal);
+    expect(pool.queries.at(-1)?.text).toContain("verified_measurement_aggregate_days");
+    expect(await store.thermalMeasurementHistory(demoThermal)).toEqual(rawDemoThermal);
     expect(await store.measurementBuckets(fixed)).toEqual(rawFixed);
     expect(pool.queries.at(-1)?.text).toContain("fresh_days AS MATERIALIZED");
     expect(await store.measurementBuckets(edge)).toEqual(rawEdge);
@@ -134,6 +148,7 @@ it("merges certified thermal weights and fixed buckets across a UTC day and a da
     await db.exec(`UPDATE telemetry.measurement_samples SET value=30
       WHERE sensor_id='room' AND metric='temperature' AND observed_at='2026-10-25T00:02Z' AND data_mode='live'`);
     expect((await store.thermalMeasurementHistory(thermal))[2]?.value).toBe(22);
+    expect((await store.thermalMeasurementHistory(verifiedThermal)).map(({ value }) => value)).toEqual([45, 22, 26]);
     expect(await store.measurementBuckets(fixed)).toMatchObject([{ bucketStart: dayStart, sampleCount: 6, average: 52.5 }]);
   } finally {
     await db.close();

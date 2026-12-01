@@ -428,6 +428,14 @@ CSV and Excel downloads use the query route. Scheduled CSV runs apply the
 same verified scope and fail before NAS or cloud handoff if storage is
 unprepared or the archive read is incomplete.
 
+The local MCP tools for thermal simulation, thermal isolation and moisture
+response also check prepared storage in verified mode. The comparison tools
+use verified measurement coverage for sensor discovery. All three filter
+indoor readings by the active mode before weighting and bucketing them.
+Thermal archive reads use certified verified aggregates for covered days
+and verified raw readings for the rest of the window. If the active mode
+changes during calibration, the tool discards the result.
+
 With the same staging data, restart using
 `ANALYTICS_MEASUREMENT_LINEAGE=compatibility` to rehearse returning to
 compatibility reads. Record the expected difference where older history has
