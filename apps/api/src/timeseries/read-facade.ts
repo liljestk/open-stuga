@@ -874,14 +874,18 @@ export class HybridTelemetryReader {
       sensors, query, profileFrom, readWindow: () => this.measurementWindow(query) });
   }
 
-  #costAggregate(metric: "energy" | "power", query: EnergyCostAggregateQuery): Promise<EnergyCostAggregateRecord> {
+  async #costAggregate(metric: "energy" | "power", query: EnergyCostAggregateQuery): Promise<EnergyCostAggregateRecord> {
+    const { dataMode } = query;
+    this.#assertReadDataMode(dataMode);
     const scopedQuery = { ...query, excludeSynthetic: this.#local.isRealDataMode() };
-    return readCostAggregate({
+    const result = await readCostAggregate({
       query: scopedQuery, metric, local: this.#local, archive: this.#archive,
       archivePhase: this.#archivePhase ? this.#safeArchivePhase() ?? "not-ready" : "ready",
       localHistoryComplete: this.#isLocalHistoryComplete({ family: "measurement", from: query.from, to: query.to }),
       requestReconciliation: () => this.#requestReconciliation(),
     });
+    this.#assertReadDataMode(dataMode);
+    return result;
   }
 
   #assertReadDataMode(dataMode: DataMode | undefined): void {

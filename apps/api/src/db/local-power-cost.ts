@@ -12,7 +12,8 @@ interface Price { start_at: string; end_at: string; cents: number }
 export function localPowerCostAggregate(database: Pick<ClimateDatabase, "db">, query: PowerCostAggregateQuery): EnergyCostAggregateRecord {
   const result: EnergyCostAggregateRecord = { deltaCount: 0, consumptionKwh: 0, pricedConsumptionKwh: 0,
     spotCostEur: 0, hourly: [], totalDurationMs: 0, pricedDurationMs: 0, maximumIntervalDurationMs: 0,
-    coverageFrom: null, coverageUntil: null };
+    coverageFrom: null, coverageUntil: null,
+    ...(query.dataMode === undefined ? {} : { dataMode: query.dataMode }) };
   const hours = new HourlyUsageAccumulator();
   const from = Date.parse(query.from), to = Date.parse(query.to);
   if (!Number.isFinite(from) || !Number.isFinite(to) || from >= to) return result;
@@ -54,15 +55,17 @@ export function localPowerCostAggregate(database: Pick<ClimateDatabase, "db">, q
     }
   };
   const synthetic = query.excludeSynthetic ? 1 : 0;
-  const measurements = sqliteMeasurementReadSource(database.db);
+  const measurements = sqliteMeasurementReadSource(database.db, query.dataMode);
+  const modeFilter = query.dataMode === undefined ? "" : "AND data_mode = ?";
+  const modeParameters = query.dataMode === undefined ? [] : [query.dataMode];
   let pending = database.db.prepare(`SELECT timestamp,value FROM ${measurements}
     WHERE sensor_id=? AND metric='power' AND quality<>'stale' AND timestamp<=?
-      AND (?=0 OR source NOT IN ('mock','replay')) ORDER BY timestamp DESC,id DESC LIMIT 1`)
-    .get(query.sensorId, query.from, synthetic) as unknown as Sample | undefined;
+      AND (?=0 OR source NOT IN ('mock','replay')) ${modeFilter} ORDER BY timestamp DESC,id DESC LIMIT 1`)
+    .get(query.sensorId, query.from, synthetic, ...modeParameters) as unknown as Sample | undefined;
   const samples = database.db.prepare(`SELECT timestamp,value FROM ${measurements}
     WHERE sensor_id=? AND metric='power' AND quality<>'stale' AND timestamp>? AND timestamp<=?
-      AND (?=0 OR source NOT IN ('mock','replay')) ORDER BY timestamp ASC,id ASC`)
-    .iterate(query.sensorId, query.from, query.to, synthetic);
+      AND (?=0 OR source NOT IN ('mock','replay')) ${modeFilter} ORDER BY timestamp ASC,id ASC`)
+    .iterate(query.sensorId, query.from, query.to, synthetic, ...modeParameters);
   for (const row of samples) {
     const sample = row as unknown as Sample;
     // The last ID at one timestamp has authority, matching the SQL cost contract.

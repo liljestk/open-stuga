@@ -4,7 +4,7 @@ import { measurementSeriesBoundsSql } from "./measurement-series-bounds-sql.js";
 import { CANONICAL_ORDERED_ROLLUP_VERSION, MEASUREMENT_ORDERED_ROLLUP_VERSION } from "./methods/measurement-ordered-rollups.js";
 
 type CostMetric = "energy" | "power";
-type CostSource = "legacy-cache" | "canonical-cache" | "canonical-raw";
+type CostSource = "legacy-cache" | "canonical-cache" | "canonical-raw" | "verified-raw";
 
 function costMeasurementSource(schema: string, modeScoped: boolean) {
   const table = qualifiedName(schema, "measurement_samples");
@@ -361,9 +361,11 @@ function cachedCostStates(schema: string, source: CostMeasurementSource): string
 
 /** Prices the selected observations with the same allocation for raw rows and cached states. */
 export function measurementCostRollupSql(schema: string, metric: CostMetric, source: CostSource = "legacy-cache"): string {
-  const plan = costMeasurementSource(schema, source !== "legacy-cache");
+  const verified = source === "verified-raw";
+  const plan = costMeasurementSource(schema, source === "canonical-cache" || source === "canonical-raw");
   const { measurements } = plan;
-  const useCache = source !== "canonical-raw";
+  const useCache = source === "canonical-cache" || source === "legacy-cache";
+  const modeFilter = verified ? "AND sample.data_mode = $7::TEXT" : "";
   const internalConsumption = metric === "energy"
     ? "state.internal_counter_consumption"
     : "state.weighted_value_seconds / 3600000.0";
@@ -413,6 +415,7 @@ export function measurementCostRollupSql(schema: string, metric: CostMetric, sou
           AND sample.observed_at <= $3::TIMESTAMPTZ
           AND sample.quality IN ('good', 'estimated')
           AND (NOT $5::BOOLEAN OR sample.source NOT IN ('mock', 'replay'))
+          ${modeFilter}
         OFFSET 0
       ) sample
       WHERE range.range_start < range.range_end
@@ -422,6 +425,7 @@ export function measurementCostRollupSql(schema: string, metric: CostMetric, sou
         AND sample.observed_at < $2::TIMESTAMPTZ
         AND sample.quality IN ('good', 'estimated')
         AND (NOT $5::BOOLEAN OR sample.source NOT IN ('mock', 'replay'))
+        ${modeFilter}
       ORDER BY observed_at DESC, ingested_at DESC, source DESC LIMIT 1)
     ), raw_deduplicated AS (
       SELECT DISTINCT ON (observed_at) * FROM raw_candidates

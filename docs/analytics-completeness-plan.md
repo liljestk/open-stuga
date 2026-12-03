@@ -224,6 +224,14 @@ compatibility. Late verified evidence in a comparison period schedules a
 rebuild, and a revision or mode change during a run discards its result.
 HTTP and read-only MCP reject unprepared storage before showing saved findings.
 
+Staged electricity cost and summaries filter the cumulative meter and power
+samples before selecting boundary readings or calculating price overlaps.
+Verified cost queries use the bounded raw archive path with the same tariff and
+cost allocation as compatibility. Invoice comparisons use the same scoped
+summary. Projections use verified meter and outdoor evidence and the optimizer
+scopes its meter profiles to the same mode. Both check preparation before
+reusing results. The staged raw cost path still needs target Pi measurements.
+
 Still to implement:
 
 - Finish the SQLite/Timescale inventory and coordinated migration of

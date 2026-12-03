@@ -5,6 +5,7 @@ import { LruTtlCache, type CacheStats } from "../cache.js";
 import type { ClimateDatabase } from "../db.js";
 import type { EnergyCostService } from "./energy-cost.js";
 import type { AnalyticsWorkLimiter } from "../analytics/work-limiter.js";
+import { requireAnalyticsDataMode } from "../analytics/data-mode.js";
 
 const SUMMARY_TTL_MS = 60_000;
 /**
@@ -52,9 +53,16 @@ export class EnergySummaryCache {
     this.#cache.clear();
   }
 
+  measurementScope(signal?: AbortSignal) {
+    return this.energyCost.measurementScope(signal);
+  }
+
   async get(request: EnergySummaryRequest): Promise<{ summary: HomeEnergySummary; source: "hit" | "coalesced" | "miss" }> {
+    const scope = await this.measurementScope(request.signal);
     const key = createHash("sha256").update(JSON.stringify([
       "energy-summary-v3",
+      scope.dataMode ?? "compatibility",
+      scope.dataMode === undefined ? null : this.database.telemetryHistoryRevision(),
       request.houseId,
       request.propertyId,
       this.database.getPropertyElectricityTariff(request.propertyId)?.revision ?? 0,
@@ -75,13 +83,14 @@ export class EnergySummaryCache {
         from: request.from,
         to: request.to,
         signal,
-      }),
+      }, scope),
       signal,
     ), {
       serveStale: false,
       ttlMs,
       ...withSignal(request.signal),
     });
+    if (scope.dataMode !== undefined) requireAnalyticsDataMode(this.database, scope.dataMode);
     if (!summary.complete && !hit && !coalesced) this.#cache.set(key, summary, { ttlMs: INCOMPLETE_TTL_MS });
     return { summary, source: hit ? "hit" : coalesced ? "coalesced" : "miss" };
   }

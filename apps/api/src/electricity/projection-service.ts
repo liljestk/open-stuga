@@ -1,4 +1,4 @@
-import { HOME_ENERGY_PROJECTION_ALGORITHM_VERSION, type AnalyticsQueryRequest, type AnalyticsSeries, type HomeEnergyProjection, type House, type Sensor, withSignal } from "@climate-twin/contracts";
+import { HOME_ENERGY_PROJECTION_ALGORITHM_VERSION, type AnalyticsQueryRequest, type AnalyticsSeries, type DataMode, type HomeEnergyProjection, type House, type Sensor, withSignal } from "@climate-twin/contracts";
 import { executeAnalyticsQuery } from "../analytics/query/execute.js";
 import { heatingBaseTemperature } from "../analytics/house-parameters.js";
 import type { DailyEnergy } from "../analytics/home-performance/energy-index.js";
@@ -6,6 +6,7 @@ import { outdoorLocationKey, type ClimateDatabase } from "../db.js";
 import type { EnergySummaryCache } from "./summary-cache.js";
 import type { HybridTelemetryReader } from "../timeseries/read-facade.js";
 import { FORECAST_REACH_DAYS, PROJECTION_HORIZON_DAYS, projectEnergy } from "./projection.js";
+import { withAnalyticsDataMode } from "../analytics/data-mode.js";
 
 const DAY_MS = 86_400_000;
 const HOUR_MS = 3_600_000;
@@ -13,6 +14,10 @@ const HISTORY_DAYS = 120;
 const MIN_DAY_HOURS = 20;
 const MIN_DAY_COVERAGE = 0.8;
 const MIN_PRICE_COVERAGE_PERCENT = 80;
+
+function projectionLineage(dataMode?: DataMode): { lineage?: "verified" } {
+  return dataMode === undefined ? {} : { lineage: "verified" };
+}
 
 /** Sources standing for the whole Home: a whole-Home meter, else independent meters; submeters alone cannot. */
 export function homeEnergySources(sensors: readonly Sensor[], withData: ReadonlySet<string>): Sensor[] | null {
@@ -75,14 +80,16 @@ export class EnergyProjectionService {
     private readonly now: () => Date = () => new Date(),
   ) {}
 
-  async project(house: House, sensors: readonly Sensor[], signal?: AbortSignal): Promise<HomeEnergyProjection | null> {
+  async project(house: House, sensors: readonly Sensor[], { signal, dataMode }: { signal?: AbortSignal; dataMode?: DataMode } = {}): Promise<HomeEnergyProjection | null> {
     const now = this.now();
+    const scope = withAnalyticsDataMode(dataMode);
     const horizonStart = Math.floor(now.getTime() / DAY_MS) * DAY_MS + DAY_MS;
     const historyStart = horizonStart - (HISTORY_DAYS + 1) * DAY_MS;
     const historyEnd = horizonStart - DAY_MS;
     const coverage = await this.telemetryReader.measurementCoverage({
       sensorIds: sensors.map((sensor) => sensor.id),
       metrics: ["energy", "power"],
+      ...scope,
       ...withSignal(signal),
     });
     const sources = homeEnergySources(sensors, new Set(coverage.records.map((record) => record.sensorId)));
@@ -94,7 +101,7 @@ export class EnergyProjectionService {
 
     const request: AnalyticsQueryRequest = {
       apiVersion: "1.0",
-      dataMode: this.database.isRealDataMode() ? "live" : "demo",
+      dataMode: dataMode ?? (this.database.isRealDataMode() ? "live" : "demo"),
       scope: { kind: "house", id: house.id, entityIds: sources.map((sensor) => sensor.id) },
       measurementIds: definitions.map((definition) => definition.id),
       range: { start: new Date(historyStart).toISOString(), end: new Date(historyEnd).toISOString(), timezone: "UTC" },
@@ -111,6 +118,7 @@ export class EnergyProjectionService {
       definitions,
       telemetryReader: this.telemetryReader,
       generatedAt: now.toISOString(),
+      ...projectionLineage(dataMode),
       ...withSignal(signal),
     });
     const perSource = sources.map((sensor) => sourceDays(response.series, sensor.id));
@@ -119,6 +127,7 @@ export class EnergyProjectionService {
     const observedWeather = locationKey
       ? dailyDegreeHours((await this.telemetryReader.outdoorTemperatureHistory({
         houseId: house.id, locationKey, from: new Date(historyStart).toISOString(), to: new Date(historyEnd).toISOString(), limit: 100_000,
+        ...scope,
         ...withSignal(signal),
       })).records, baseTemperatureC)
       : new Map<number, number>();

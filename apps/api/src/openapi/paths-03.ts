@@ -38,7 +38,7 @@ export const pathsPart03 = {
         get: {
           tags: ["Energy"], operationId: "getPropertyEnergyOptimization",
           parameters: [{ $ref: "#/components/parameters/Id" }, { name: "windowHours", in: "query", schema: { type: "integer", minimum: 1, maximum: 12, default: 2 } }],
-          responses: { "200": jsonResponse("Read-only price and consumption optimization report.", { type: "object", additionalProperties: false, required: ["report"], properties: { report: { $ref: "#/components/schemas/EnergyOptimizationReport" } } }), "404": { $ref: "#/components/responses/NotFound" } },
+          responses: { "200": jsonResponse("Read-only price and consumption optimization report.", { type: "object", additionalProperties: false, required: ["report"], properties: { report: { $ref: "#/components/schemas/EnergyOptimizationReport" } } }), "404": { $ref: "#/components/responses/NotFound" }, "409": { description: "The active data mode changed while calculating energy" }, "503": { description: "Verified storage or complete archived telemetry is temporarily unavailable" } },
         },
       },
   "/notification-deliveries": {

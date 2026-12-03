@@ -92,6 +92,13 @@ async function orderedCostAggregate(
 ): Promise<EnergyCostAggregateRecord> {
   const parameters = [query.sensorId, query.from, query.to, query.propertyId, Boolean(query.excludeSynthetic), metric];
   const modeScoped = await hasModeScopedMeasurementIdentity(store, query);
+  if (query.dataMode !== undefined) {
+    if (!modeScoped) throw new Error("Verified electricity cost requires prepared archive storage");
+    const result = await store.__query<EnergyCostAggregateRow>(
+      measurementCostRollupSql(store.schema, metric, "verified-raw"), [...parameters, query.dataMode], query,
+    );
+    return { ...costAggregateFromRow(result.rows[0]), dataMode: query.dataMode };
+  }
   const ready = await prepareCostStates(store, { query, metric, parameters, modeScoped });
   if (!ready && !modeScoped) throw new RollupsMaterializingError();
   const source = modeScoped ? (ready ? "canonical-cache" : "canonical-raw") : "legacy-cache";
@@ -108,7 +115,10 @@ async function orderedCostAggregate(
       query,
     );
   }
-  const row = result.rows[0];
+  return costAggregateFromRow(result.rows[0]);
+}
+
+function costAggregateFromRow(row: EnergyCostAggregateRow | undefined): EnergyCostAggregateRecord {
   if (!row || row.coverage_complete !== true) {
     throw new RollupsMaterializingError();
   }

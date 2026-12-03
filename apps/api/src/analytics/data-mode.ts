@@ -8,3 +8,11 @@ export function requireAnalyticsDataMode(database: { isRealDataMode(): boolean }
       `This local database is in ${activeMode} mode; cross-mode analytics queries are not allowed`);
   }
 }
+
+export function requireScopedAnalyticsDataMode(database: { isRealDataMode(): boolean }, dataMode?: DataMode): void {
+  if (dataMode !== undefined) requireAnalyticsDataMode(database, dataMode);
+}
+
+export function withAnalyticsDataMode(dataMode?: DataMode): { dataMode?: DataMode } {
+  return dataMode === undefined ? {} : { dataMode };
+}

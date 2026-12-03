@@ -154,6 +154,7 @@ export function createTelemetryServices(context: CoreDataServices) {
       {
         meterRole: (sensorId) => context.database.getSensor(sensorId)?.energyMeterRole ?? "standalone",
         tariffFor: databaseTariffContext(context.database),
+        measurementStorage: { database: context.database, config, timeseries },
       },
     );
   const energySummaries = new EnergySummaryCache(context.database, energyCost, analyticsWorkLimiter);

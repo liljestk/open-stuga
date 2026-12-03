@@ -54,7 +54,7 @@ export async function houseElectricityPrice(runtime: McpRuntime, args: Record<st
   };
 }
 
-export async function houseEnergyCost(runtime: McpRuntime, args: Record<string, unknown>): Promise<unknown> {
+export async function houseEnergyCost(runtime: McpRuntime, args: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
   const { database, energyCost } = runtime;
   const house = requireMcpHouse(database, requiredToolString(args, "houseId"));
   const sensor = requireMcpHouseSensor(database, house.id, requiredToolString(args, "sensorId"));
@@ -70,10 +70,11 @@ export async function houseEnergyCost(runtime: McpRuntime, args: Record<string, 
     sensorId: sensor.id,
     from,
     to,
+    ...(signal ? { signal } : {}),
   });
 }
 
-export async function houseEnergySummary(runtime: McpRuntime, args: Record<string, unknown>): Promise<unknown> {
+export async function houseEnergySummary(runtime: McpRuntime, args: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
   const { database, energyCost } = runtime;
   const house = requireMcpHouse(database, requiredToolString(args, "houseId"));
   const to = mcpDateTime(args, "to", new Date());
@@ -88,6 +89,7 @@ export async function houseEnergySummary(runtime: McpRuntime, args: Record<strin
     sensorIds: database.listSensors(house.id).filter((sensor) => sensor.enabled).map((sensor) => sensor.id),
     from,
     to,
+    ...(signal ? { signal } : {}),
   });
 }
 

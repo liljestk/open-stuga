@@ -104,6 +104,7 @@ export interface EnergyCostAggregateQuery extends QueryControl {
   to: string;
   /** Real-data mode excludes archived demo/replay measurements. */
   excludeSynthetic?: boolean;
+  dataMode?: DataMode;
 }
 
 export interface MeasurementBoundaryQuery extends QueryControl {
@@ -147,6 +148,7 @@ export interface EnergyCostAggregateRecord {
   coverageFrom: string | null;
   coverageUntil: string | null;
   archiveState?: "local-only" | "pending" | "archived";
+  dataMode?: DataMode;
 }
 
 export interface BatchWriteResult {

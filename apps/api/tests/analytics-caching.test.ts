@@ -198,7 +198,9 @@ describe("energy summary cache", () => {
 
   it("shares an incomplete summary briefly instead of recomputing it for every caller", async () => {
     const summarize = vi.fn(async () => summary(false));
-    const cache = new EnergySummaryCache(database, { summarize } as unknown as EnergyCostService, limiter);
+    const cache = new EnergySummaryCache(database, {
+      summarize, measurementScope: async () => ({}),
+    } as unknown as EnergyCostService, limiter);
     expect((await cache.get(input)).source).toBe("miss");
     expect((await cache.get(input)).source).toBe("hit");
     expect(summarize).toHaveBeenCalledOnce();
