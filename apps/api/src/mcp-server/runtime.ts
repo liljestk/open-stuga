@@ -92,6 +92,7 @@ export function createMcpRuntime(config: AppConfig = loadConfig()): McpRuntime {
     {
       meterRole: (sensorId) => database.getSensor(sensorId)?.energyMeterRole ?? "standalone",
       tariffFor: databaseTariffContext(database),
+      measurementStorage: { database, config, timeseries },
     },
   );
   const energyOptimizer = new EnergyOptimizer(database, telemetryReader);
@@ -100,6 +101,7 @@ export function createMcpRuntime(config: AppConfig = loadConfig()): McpRuntime {
     maxQueued: 32,
   });
   const energySummaries = new EnergySummaryCache(database, energyCost, analyticsWorkLimiter);
+  if (config.analyticsMeasurementLineage === "verified") energyOptimizer.setSummaryCache(energySummaries);
   const energyProjections = new EnergyProjectionCache(database, telemetryReader, energySummaries, analyticsWorkLimiter);
   const heatPumpStates = new HeatPumpStateStore(database);
   const setupDoctor = new SetupDoctor(database, config, status, dataOperations, null);

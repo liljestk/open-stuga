@@ -27,13 +27,16 @@ import {
   quoteSqliteIdentifier,
 } from ".././sqlite-snapshot-utils.mjs";
 
-import { acquireCheckpointLock, destinationFingerprint, inventoryTelemetrySource, legacyDestinationFingerprint, loadPgClient, printInventory, redactConnectionText, sourceBlockers, writeManifest } from "./source-state.mjs";
+import { acquireCheckpointLock, acquireTelemetryMigrationLock, destinationFingerprint, inventoryTelemetrySource, legacyDestinationFingerprint, loadPgClient, printInventory, redactConnectionText, sourceBlockers, writeManifest } from "./source-state.mjs";
 
 import { buildOrLoadManifest, migrateTables, verifyAllTables } from "./transfer.mjs";
 
 import { DESTINATION_FINGERPRINT_VERSION, help, parseMigrationArgs } from "./configuration.mjs";
 
 import { ensureAndRefreshMeasurementAggregates, provisionDestination, requireTimescaleDestination, validateDestinationSchema } from "./destination-schema.mjs";
+import { runModeIndexMaintenance } from "./mode-indexes.mjs";
+import { stageLocalMeasurementModeIdentities } from "./local-mode-identities.mjs";
+import { runCanonicalAggregateMaintenance } from "./canonical-aggregate-maintenance.mjs";
 
 export async function runDryMigration(options) {
   if (!existsSync(options.source)) throw new Error(`SQLite source does not exist: ${options.source}`);
@@ -41,7 +44,7 @@ export async function runDryMigration(options) {
   try {
     assertSqliteCheck(database, "quick_check");
     assertSqliteCheck(database, "integrity_check");
-    const inventory = inventoryTelemetrySource(database);
+    const inventory = inventoryTelemetrySource(database, options);
     printInventory(inventory);
     const blockers = sourceBlockers(inventory);
     if (blockers.length > 0) throw new Error(`Migration preflight blocked:\n  - ${blockers.join("\n  - ")}`);
@@ -53,6 +56,9 @@ export async function runDryMigration(options) {
 }
 
 export async function runMigration(options) {
+  if (options.canonicalAggregateDays) return runCanonicalAggregateMaintenance(options);
+  if (options.stageMeasurementModeIdentities) return stageLocalMeasurementModeIdentities(options);
+  if (options.prepareModeIndexes) return runModeIndexMaintenance(options);
   if (options.dryRun) return runDryMigration(options);
   let releaseLock = () => undefined;
   let client;
@@ -65,13 +71,7 @@ export async function runMigration(options) {
   try {
     client = await loadPgClient(options.pgClientConfig);
     const fingerprint = await destinationFingerprint(client, options.schema);
-    const advisory = await client.query(
-      "SELECT pg_try_advisory_lock(hashtext('stugu-telemetry-migration'), hashtext($1)) AS acquired",
-      [options.schema],
-    );
-    if (!advisory.rows[0]?.acquired) {
-      throw new Error("Another telemetry migration or verification is active on this destination schema");
-    }
+    await acquireTelemetryMigrationLock(client, options.schema);
     advisoryLockHeld = true;
     releaseLock = acquireCheckpointLock(options.checkpoint, {
       destinationFingerprint: fingerprint,
@@ -117,7 +117,7 @@ export async function runMigration(options) {
 
     if (options.verifyOnly) {
       const timescale = await requireTimescaleDestination(client, options.schema);
-      await validateDestinationSchema(client, options.schema);
+      await validateDestinationSchema(client, options);
       manifest.destinationTimescale = {
         ...timescale,
         validatedAt: new Date().toISOString(),
@@ -142,8 +142,8 @@ export async function runMigration(options) {
       console.log("Destination verification passed; no destination changes were made.");
       return manifest;
     }
-    const timescale = await provisionDestination(client, options.schema, options.maintenanceTimeoutMs);
-    await validateDestinationSchema(client, options.schema);
+    const timescale = await provisionDestination(client, options);
+    await validateDestinationSchema(client, options);
     manifest.destinationTimescale = {
       ...timescale,
       maintenanceTimeoutMs: options.maintenanceTimeoutMs,
@@ -157,7 +157,11 @@ export async function runMigration(options) {
       tables: await verifyAllTables(client, database, options, manifest.inventory),
     };
     writeManifest(options.checkpoint, manifest);
-    manifest.aggregateRefresh = {
+    // Compatibility aggregates group by the old identity and would count both rows.
+    manifest.aggregateRefresh = options.measurementModeIdentities ? {
+      status: "deferred",
+      reason: "Prepare and verify canonical UTC days separately with --canonical-aggregate-days",
+    } : {
       status: "passed",
       refreshedAt: new Date().toISOString(),
       aggregates: await ensureAndRefreshMeasurementAggregates(

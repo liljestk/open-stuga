@@ -386,11 +386,34 @@ export function timestampInRange(timestamp: string, from: string, to: string): b
     && time >= fromTime && time <= toTime;
 }
 
-export function sampleMedian(points: readonly AnalyticsPoint[], predicate: (time: number) => boolean): number | null {
+type OffsetSample = Pick<AnalyticsPoint, "timestamp" | "value">;
+
+function sampleMedian(points: readonly OffsetSample[], predicate: (time: number) => boolean): number | null {
   return median(points.flatMap((point) => {
     const time = Date.parse(point.timestamp);
     return point.value === null || !Number.isFinite(point.value) || !Number.isFinite(time) || !predicate(time)
       ? []
       : [point.value];
   }));
+}
+
+export const SENSOR_OFFSET_MIN_COVERAGE = 0.75;
+
+export function changedSensorOffset(input: {
+  target: readonly OffsetSample[];
+  peers: readonly OffsetSample[];
+  midpoint: number;
+  metric: string;
+}): number | null {
+  const { target, peers, midpoint, metric } = input;
+  const before = (time: number) => time < midpoint;
+  const after = (time: number) => time >= midpoint;
+  const ownFirst = sampleMedian(target, before);
+  const ownSecond = sampleMedian(target, after);
+  const peerFirst = sampleMedian(peers, before);
+  const peerSecond = sampleMedian(peers, after);
+  if (ownFirst === null || ownSecond === null || peerFirst === null || peerSecond === null) return null;
+  const change = (ownSecond - peerSecond) - (ownFirst - peerFirst);
+  const threshold = metric === "temperature" ? 1 : metric === "humidity" ? 5 : 150;
+  return Math.abs(change) >= threshold ? change : null;
 }

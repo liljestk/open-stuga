@@ -2,6 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type { DataMode, DurableDerivedAnalyticsKind } from "@climate-twin/contracts";
 import type {
   DerivedIdentity,
+  DerivedMeasurementLineage,
   DerivedResult,
   StoredDerivedArtifact,
   StoredDerivedJob,
@@ -35,6 +36,7 @@ interface ArtifactRow {
   kind: DurableDerivedAnalyticsKind;
   house_id: string;
   data_mode: DataMode;
+  measurement_lineage: DerivedMeasurementLineage;
   window_days: number;
   cutoff: string;
   algorithm_version: string;
@@ -48,6 +50,7 @@ interface JobRow {
   kind: DurableDerivedAnalyticsKind;
   house_id: string;
   data_mode: DataMode;
+  measurement_lineage: DerivedMeasurementLineage;
   window_days: number;
   cutoff: string;
   algorithm_version: string;
@@ -81,6 +84,7 @@ function artifactFromRow(row: ArtifactRow): StoredDerivedArtifact | null {
       kind: row.kind,
       houseId: row.house_id,
       dataMode: row.data_mode,
+      measurementLineage: row.measurement_lineage,
       windowDays: row.window_days,
       cutoff: row.cutoff,
       algorithmVersion: row.algorithm_version,
@@ -101,6 +105,7 @@ function jobFromRow(row: JobRow): StoredDerivedJob {
     kind: row.kind,
     houseId: row.house_id,
     dataMode: row.data_mode,
+    measurementLineage: row.measurement_lineage,
     windowDays: row.window_days,
     cutoff: row.cutoff,
     algorithmVersion: row.algorithm_version,
@@ -119,9 +124,11 @@ function jobFromRow(row: JobRow): StoredDerivedJob {
 /** Durable queue and immutable last-good artifact store. */
 export class DerivedAnalyticsStore {
   readonly #db: DatabaseSync;
+  readonly #measurementLineage: DerivedMeasurementLineage;
 
-  constructor(db: DatabaseSync, now = new Date().toISOString()) {
+  constructor(db: DatabaseSync, now = new Date().toISOString(), measurementLineage: DerivedMeasurementLineage = "compatibility") {
     this.#db = db;
+    this.#measurementLineage = measurementLineage;
     // A process cannot resume an in-memory calculation after restart. Keep its
     // identity and retry it instead of discarding either the job or last-good.
     this.#db.prepare(`
@@ -142,8 +149,8 @@ export class DerivedAnalyticsStore {
       this.#db.prepare(`
         INSERT INTO derived_analytics_jobs (
           identity_key, kind, house_id, data_mode, window_days, cutoff,
-          algorithm_version, evidence_version, status, requested_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)
+          algorithm_version, evidence_version, measurement_lineage, status, requested_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)
         ON CONFLICT(identity_key) DO UPDATE SET
           status = CASE
             WHEN ? = 1 AND derived_analytics_jobs.status IN ('succeeded', 'failed') THEN 'pending'
@@ -186,6 +193,7 @@ export class DerivedAnalyticsStore {
         identity.cutoff,
         identity.algorithmVersion,
         identity.evidenceVersion,
+        identity.measurementLineage,
         requestedAt,
         Number(force), Number(force), Number(force), Number(force),
         Number(force), Number(force), Number(force), Number(force),
@@ -212,15 +220,17 @@ export class DerivedAnalyticsStore {
     kind: DurableDerivedAnalyticsKind;
     dataMode: DataMode;
     windowDays: number;
+    measurementLineage: DerivedMeasurementLineage;
   }): StoredDerivedArtifact | null {
     const rows = this.#db.prepare(`
       SELECT * FROM derived_analytics_artifacts
       WHERE house_id = ? AND kind = ? AND data_mode = ? AND window_days = ?
+        AND measurement_lineage = ?
         AND length(CAST(result_json AS BLOB)) <= ?
         AND CASE WHEN json_valid(result_json) THEN json_type(result_json) END = 'object'
       ORDER BY id DESC LIMIT 4
     `).all(
-      input.houseId, input.kind, input.dataMode, input.windowDays, MAX_ARTIFACT_BYTES,
+      input.houseId, input.kind, input.dataMode, input.windowDays, input.measurementLineage, MAX_ARTIFACT_BYTES,
     ) as unknown as ArtifactRow[];
     for (const row of rows) {
       const artifact = artifactFromRow(row);
@@ -253,10 +263,11 @@ export class DerivedAnalyticsStore {
     const safeLimit = Math.min(256, Math.max(1, Math.trunc(limit)));
     const rows = this.#db.prepare(`
       SELECT * FROM derived_analytics_jobs
-      WHERE data_mode = ? AND ${CLAIMABLE_JOB_SQL}
+      WHERE data_mode = ? AND measurement_lineage = ?
+        AND ${CLAIMABLE_JOB_SQL}
       ORDER BY requested_at ASC, identity_key ASC
       LIMIT ?
-    `).all(dataMode, now, now, safeLimit) as unknown as JobRow[];
+    `).all(dataMode, this.#measurementLineage, now, now, safeLimit) as unknown as JobRow[];
     return rows.map(jobFromRow);
   }
 
@@ -270,8 +281,10 @@ export class DerivedAnalyticsStore {
       this.#assertActiveDataMode(dataMode);
       const row = this.#db.prepare(`
         SELECT * FROM derived_analytics_jobs
-        WHERE identity_key = ? AND data_mode = ? AND ${CLAIMABLE_JOB_SQL}
-      `).get(identityKey, dataMode, now, now) as unknown as JobRow | undefined;
+        WHERE identity_key = ? AND data_mode = ?
+          AND measurement_lineage = ?
+          AND ${CLAIMABLE_JOB_SQL}
+      `).get(identityKey, dataMode, this.#measurementLineage, now, now) as unknown as JobRow | undefined;
       if (!row) {
         this.#db.exec("COMMIT");
         return null;
@@ -308,11 +321,11 @@ export class DerivedAnalyticsStore {
       const inserted = this.#db.prepare(`
         INSERT INTO derived_analytics_artifacts (
           identity_key, kind, house_id, data_mode, window_days, cutoff,
-          algorithm_version, evidence_version, generated_at, result_json
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          algorithm_version, evidence_version, measurement_lineage, generated_at, result_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         job.identityKey, job.kind, job.houseId, job.dataMode, job.windowDays,
-        job.cutoff, job.algorithmVersion, job.evidenceVersion, generatedAt,
+        job.cutoff, job.algorithmVersion, job.evidenceVersion, job.measurementLineage, generatedAt,
         resultJson,
       );
       this.#db.prepare(`
@@ -326,14 +339,16 @@ export class DerivedAnalyticsStore {
       this.#db.prepare(`
         DELETE FROM derived_analytics_artifacts
         WHERE house_id = ? AND kind = ? AND data_mode = ? AND window_days = ?
+          AND measurement_lineage = ?
           AND id NOT IN (
             SELECT id FROM derived_analytics_artifacts
             WHERE house_id = ? AND kind = ? AND data_mode = ? AND window_days = ?
+              AND measurement_lineage = ?
             ORDER BY id DESC LIMIT 4
           )
       `).run(
-        job.houseId, job.kind, job.dataMode, job.windowDays,
-        job.houseId, job.kind, job.dataMode, job.windowDays,
+        job.houseId, job.kind, job.dataMode, job.windowDays, job.measurementLineage,
+        job.houseId, job.kind, job.dataMode, job.windowDays, job.measurementLineage,
       );
       const row = this.#db.prepare(
         "SELECT * FROM derived_analytics_artifacts WHERE id = ?",

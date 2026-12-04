@@ -20,6 +20,7 @@ const durableAnalyticsPath = (input: {
     "400": { description: "Home, data mode, or canonical window is invalid" },
     "404": { description: "The Home is absent or outside the caller's visibility" },
     "409": { description: "Requested dataMode does not match the isolated local database mode" },
+    "503": { description: "Verified measurement storage is unavailable or unprepared" },
   };
   return {
     get: {
@@ -105,6 +106,7 @@ export const pathsPart01 = {
             "400": { description: "Malformed query, unsupported timezone, missing dataMode, or future historical range" },
             "409": { description: "Requested dataMode does not match the isolated local database mode" },
             "422": { description: "Unsupported scope or aggregation, or an interactive source/output point budget was exceeded" },
+            "503": { description: "Verified measurement storage is unavailable or has not been prepared" },
           },
         },
       },
@@ -114,11 +116,16 @@ export const pathsPart01 = {
           tags: ["Measurements"],
           operationId: "dailyAnalyticsFindings",
           description: "Returns the latest persisted daily month-to-date peer-period findings. Findings are descriptive differences with evidence and never causal claims.",
-          parameters: [{ name: "houseId", in: "query", required: true, schema: { type: "string", minLength: 1, maxLength: 200 } }],
+          parameters: [
+            { name: "houseId", in: "query", required: true, schema: { type: "string", minLength: 1, maxLength: 200 } },
+            { name: "dataMode", in: "query", schema: { type: "string", enum: ["demo", "live"] } },
+          ],
           responses: {
             "200": { description: "Latest snapshot and last daily-run status", content: { "application/json": { schema: { $ref: "#/components/schemas/DailyAnalyticsFindingsResponse" } } } },
-            "400": { description: "houseId is missing or invalid" },
+            "400": { description: "Missing or invalid houseId, or invalid data mode" },
             "404": { description: "The house is absent or outside the caller's visibility" },
+            "409": { description: "Analytics data mode changed while reading daily findings" },
+            "503": { description: "Verified Analytics storage is unavailable" },
           },
         },
       },
@@ -134,6 +141,7 @@ export const pathsPart01 = {
             "400": { description: "houseId is missing or invalid" },
             "403": { description: "Guest accounts cannot read analytics diagnostics" },
             "404": { description: "The house is absent or outside the caller's visibility" },
+            "409": { description: "Analytics data mode changed while reading forecast evidence" },
           },
         },
       },
@@ -185,6 +193,7 @@ export const pathsPart01 = {
             "400": { description: "Malformed request or missing dataMode" },
             "409": { description: "Requested dataMode does not match the isolated local database mode" },
             "422": { description: "Unsupported scope or analytics-disabled measurement" },
+            "503": { description: "Verified measurement storage is unavailable or has not been prepared" },
           },
         },
       },
@@ -247,7 +256,7 @@ export const pathsPart01 = {
       },
   "/sensors/{id}/measurements": { get: { servers: [{ url: "/api/v2" }], tags: ["Measurements"], operationId: "sensorMeasurementPage", parameters: [{ $ref: "#/components/parameters/Id" }, { name: "cursor", in: "query", schema: { type: "string" } }, { name: "limit", in: "query", schema: { type: "integer", minimum: 1, maximum: 500, default: 100 } }], responses: { "200": { description: "Newest-first cursor page across every metric for one sensor", content: { "application/json": { schema: { type: "object", required: ["samples", "nextCursor"], properties: { samples: { type: "array", items: { $ref: "#/components/schemas/MeasurementSample" } }, nextCursor: { type: ["string", "null"] } } } } } }, "400": { description: "Invalid cursor" }, "404": { description: "Sensor not found" } } } },
   "/measurements/events": { get: { servers: [{ url: "/api/v2" }], tags: ["Measurements"], operationId: "streamMeasurements", parameters: [{ name: "sensorId", in: "query", style: "form", explode: true, schema: { type: "array", items: { type: "string" } }, description: "Repeat or comma-separate sensor IDs." }, { name: "metric", in: "query", style: "form", explode: true, schema: { type: "array", items: { type: "string" } }, description: "Repeat or comma-separate metric IDs." }], responses: { "200": { description: "Server-sent `measurement` events and a final authorization event when scoped access changes.", content: { "text/event-stream": {} }, "x-sse-event-schemas": { authorization: { $ref: "#/components/schemas/StreamAuthorizationEvent" } } } } } },
-  "/measurements/forecast": { get: { servers: [{ url: "/api/v2" }], tags: ["Measurements"], operationId: "forecastMeasurement", parameters: [{ name: "sensorId", in: "query", required: true, schema: { type: "string" } }, { name: "metric", in: "query", required: true, schema: { type: "string" } }, { name: "hours", in: "query", schema: { type: "integer", minimum: 1, maximum: 168, default: 12 } }], description: "Hourly forecast from the latest reading. The thermal model (temperature with an outdoor driver) and an hour-of-day profile are backtested on the last two weeks; the better one is used, intervals come from past errors at each horizon, and the forecast is withheld (empty) unless it beats \"no change\" at six hours.", responses: { "200": { description: "Backtested forecast and its evaluation", content: { "application/json": { schema: { type: "object", required: ["forecast", "evaluation"], properties: { forecast: { type: "array", items: { $ref: "#/components/schemas/MeasurementForecastPoint" } }, evaluation: { $ref: "#/components/schemas/MeasurementForecastEvaluation" } } } } } }, "422": { description: "FORECAST_UNSUPPORTED" } } } },
+  "/measurements/forecast": { get: { servers: [{ url: "/api/v2" }], tags: ["Measurements"], operationId: "forecastMeasurement", parameters: [{ name: "sensorId", in: "query", required: true, schema: { type: "string" } }, { name: "metric", in: "query", required: true, schema: { type: "string" } }, { name: "hours", in: "query", schema: { type: "integer", minimum: 1, maximum: 168, default: 12 } }], description: "Hourly forecast from the latest reading. The thermal model (temperature with an outdoor driver) and an hour-of-day profile are backtested on the last two weeks; the better one is used, intervals come from past errors at each horizon, and the forecast is withheld (empty) unless it beats \"no change\" at six hours.", responses: { "409": { description: "Analytics data mode changed while calculating forecasts" }, "503": { description: "Verified forecast storage is unavailable or forecast history is incomplete" }, "200": { description: "Backtested forecast and its evaluation", content: { "application/json": { schema: { type: "object", required: ["forecast", "evaluation"], properties: { forecast: { type: "array", items: { $ref: "#/components/schemas/MeasurementForecastPoint" } }, evaluation: { $ref: "#/components/schemas/MeasurementForecastEvaluation" } } } } } }, "422": { description: "FORECAST_UNSUPPORTED" } } } },
   "/properties": {
         get: { tags: ["Digital twin"], operationId: "listProperties", parameters: [{ $ref: "#/components/parameters/CollectionLimitQuery" }, { $ref: "#/components/parameters/CollectionOffsetQuery" }], responses: { "200": { description: "Managed properties", content: { "application/json": { schema: { type: "object", required: ["properties"], properties: { properties: { type: "array", items: { $ref: "#/components/schemas/Property" } } } } } } } } },
         post: { tags: ["Digital twin"], operationId: "createProperty", requestBody: { required: true, content: { "application/json": { schema: { $ref: "#/components/schemas/PropertyInput" } } } }, responses: { "201": { description: "Created property", content: { "application/json": { schema: { type: "object", required: ["property"], properties: { property: { $ref: "#/components/schemas/Property" } } } } } }, "409": { description: "Property identifier conflict" }, "422": { description: "Invalid property metadata" } } },

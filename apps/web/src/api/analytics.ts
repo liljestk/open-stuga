@@ -1,4 +1,4 @@
-import { type AnalyticsCoverageRequest, type AnalyticsDiagnostics, type AnalyticsQueryRequest, type CalendarComparisonRequest, type DurableDerivedAnalyticsResponse, type OpeningActivityRequest, expectShape, isAnalyticsDiagnostics, withSignal } from "@climate-twin/contracts";
+import { type AnalyticsCoverageRequest, type AnalyticsDiagnostics, type AnalyticsQueryRequest, type CalendarComparisonRequest, type DataMode, type DurableDerivedAnalyticsResponse, type OpeningActivityRequest, expectShape, isAnalyticsDiagnostics, withSignal } from "@climate-twin/contracts";
 import { request, requestV2 } from "./support/request";
 import { analyticsCoverageResponseShape, analyticsQueryResponseShape, calendarComparisonResponseShape, dailyAnalyticsFindingsResponseShape, homeMonitoringCollectionResponseShape, homeMonitoringDetailResponseShape, homePerformanceResponseShape, moistureResponseResultShape, openingActivityResponseShape, thermalIsolationResultShape, thermalSimulationResultShape } from "./support/entity-shapes";
 import { anyBody, entity, optional, fields, type ResponseShape } from "./support/response-shapes";
@@ -17,8 +17,8 @@ function durableDerivedAnalytics<Result>(result: ResponseShape<Result>): Respons
 }
 
 export const analyticsApi = {
-  analyticsFindings: (houseId: string, signal?: AbortSignal) => requestV2(
-      `/analytics/findings?houseId=${encodeURIComponent(houseId)}`, dailyAnalyticsFindingsResponseShape,
+  analyticsFindings: (houseId: string, signal?: AbortSignal, dataMode?: DataMode) => requestV2(
+      `/analytics/findings?houseId=${encodeURIComponent(houseId)}${dataMode ? `&dataMode=${dataMode}` : ""}`, dailyAnalyticsFindingsResponseShape,
       withSignal(signal),
     ),
   analyticsDiagnostics: async (houseId: string, signal?: AbortSignal): Promise<AnalyticsDiagnostics> => expectShape(

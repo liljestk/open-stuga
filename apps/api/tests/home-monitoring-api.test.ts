@@ -4,6 +4,7 @@ import request from "supertest";
 import { createApi, type ApiRuntime } from "../src/app.js";
 import type { AppConfig } from "../src/config.js";
 import { IncompleteTelemetryHistoryError } from "../src/timeseries/read-facade.js";
+import { prepareMeasurementModeIdentity } from "../src/db/migrations/measurement-mode-identity.js";
 
 const config: AppConfig = {
   port: 0,
@@ -28,6 +29,62 @@ const config: AppConfig = {
   corsOrigin: null,
   localAuthTestBypass: true,
 };
+
+it("uses verified current readings and trend buckets and checks preparedness on cache hits", async () => {
+  const runtime = createApi({ config: { ...config, analyticsMeasurementLineage: "verified" }, startBackground: false });
+  try {
+    const { database, telemetryReader } = runtime;
+    database.activateRealDataMode();
+    const houseId = "house-main";
+    const sensor = database.listSensors(houseId).find((candidate) => candidate.enabled)!;
+    const collection = "/api/v2/monitoring/houses?dataMode=live";
+    const detail = `/api/v2/monitoring/houses/${houseId}?dataMode=live`;
+    for (const path of [collection, detail]) {
+      expect((await request(runtime.app).get(path).expect(503)).body.error.code)
+        .toBe("ANALYTICS_VERIFIED_STORAGE_UNREADY");
+    }
+
+    prepareMeasurementModeIdentity(database.db);
+    const timestamp = new Date(Date.now() - 6 * 60_000).toISOString();
+    const newer = new Date(Date.now() - 60_000).toISOString();
+    database.insertMeasurementSamples([
+      { sensorId: sensor.id, metric: "humidity", timestamp, source: "api", quality: "good", value: 78, canonicalUnit: "%" },
+    ]);
+    const addOther = database.db.prepare(`INSERT INTO measurement_samples
+      (sensor_id, metric, timestamp, source, quality, value, canonical_unit, data_mode)
+      VALUES (?, 'humidity', ?, ?, 'good', 38, '%', ?)`);
+    addOther.run(sensor.id, newer, "api", null);
+    addOther.run(sensor.id, new Date(Date.now() + 60_000).toISOString(), "api", "live");
+    const readHistory = vi.spyOn(telemetryReader, "thermalMeasurementHistory");
+    const historyFallback = vi.spyOn(database, "measurementHistoryBucketedMulti");
+
+    for (const path of [collection, detail]) {
+      const { body } = await request(runtime.app).get(path).expect(200);
+      expect(body.evidenceSources.filter((source: { sensorId: string; metric: string }) =>
+        source.sensorId === sensor.id && source.metric === "humidity"))
+        .toEqual([expect.objectContaining({ observedAt: timestamp, source: "api" })]);
+      if (path === detail) {
+        expect(body.insights).toContainEqual(expect.objectContaining({
+          kind: "humidity",
+          evidence: expect.arrayContaining([expect.objectContaining({ value: 78, observedAt: timestamp })]),
+        }));
+      }
+    }
+    const index = readHistory.mock.calls.findIndex(([query]) => query.sensorId === sensor.id);
+    expect(readHistory.mock.calls[index]?.[0].dataMode).toBe("live");
+    const history = await readHistory.mock.results[index]?.value;
+    expect(history.records.filter((row) => row.metric === "humidity").map((row) => row.value)).toEqual([78]);
+    expect(historyFallback).not.toHaveBeenCalled();
+
+    database.db.exec("DROP INDEX measurement_samples_verified_identity");
+    for (const path of [collection, detail]) {
+      expect((await request(runtime.app).get(path).expect(503)).body.error.code)
+        .toBe("ANALYTICS_VERIFIED_STORAGE_UNREADY");
+    }
+  } finally {
+    await runtime.close();
+  }
+});
 
 describe("Home monitoring API", () => {
   let runtime: ApiRuntime;

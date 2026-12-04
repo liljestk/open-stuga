@@ -7,7 +7,8 @@ import { definitionFor, formatMeasurement } from "../measurements";
 import { useI18n } from "../i18n";
 import { homeEnergySummaryQueryOptions } from "../data/energy/homeEnergySummaryQuery";
 import { queryClient } from "../data/queryClient";
-import { summaryQueryState } from "./energySummaryState";
+import { energyQueryResult, energyScopeIssue, energyUnavailableLabel, summaryQueryState } from "./energySummaryState";
+import { EnergyScopeRecovery } from "./EnergyScopeRecovery";
 import { ELECTRICITY_METRICS } from "./energyTelemetry";
 import {
   freshSourcesForMetric,
@@ -84,10 +85,11 @@ export function PropertyEnergyOverview({ state, propertyId, propertyName, units,
       home.houseId, "24h", DAY_MS, home.hasUsageSource, 60_000,
     )),
   }, queryClient);
+  const scopeIssue = energyScopeIssue(...summaryQueries);
   const rows = homeEnergy.map((home, index) => ({
     ...home,
     query: summaryQueries[index],
-    summary: summaryQueries[index]?.data ?? null,
+    summary: energyQueryResult(summaryQueries[index], scopeIssue),
   }));
   const consumptionRows = rows.filter((row) => row.summary?.consumptionKwh !== null && row.summary?.consumptionKwh !== undefined);
   const costRows = rows.filter((row) => row.summary?.costEur !== null && row.summary?.costEur !== undefined);
@@ -132,6 +134,9 @@ export function PropertyEnergyOverview({ state, propertyId, propertyName, units,
         {summaryCard("running_cost", t("energy.runningCost", { interval: t("energy.costInterval.24h") }), totalCost === null ? "—" : formatCost(totalCost), t("energy.propertyCostCoverage", { count: costRows.length, total: rows.length }), Euro)}
         {summaryCard("homes", t("energy.propertyHomesReporting"), `${consumptionRows.length} / ${rows.length}`, t("energy.propertyReportingContext"), HouseIcon)}
       </div>
+      {scopeIssue && <EnergyScopeRecovery issue={scopeIssue} retry={() => {
+        rows.filter((row) => row.hasUsageSource).forEach(({ query }) => { void query?.refetch(); });
+      }} />}
 
       <section className="panel property-energy-homes" aria-labelledby="property-energy-homes-heading">
         <div className="panel-header">
@@ -144,13 +149,13 @@ export function PropertyEnergyOverview({ state, propertyId, propertyName, units,
           const share = totalConsumption !== null && totalConsumption > 0 && consumption !== null
             ? Math.max(0, Math.min(100, consumption / totalConsumption * 100))
             : 0;
-          const summaryState = summaryQueryState(row.query, summary);
+          const summaryState = summaryQueryState(row.query, summary, scopeIssue);
           const status = !row.hasUsageSource
             ? t("energy.propertyNoSource")
             : summaryState === "loading"
               ? t("energy.propertyCalculating")
               : summaryState === "unavailable"
-                ? t("energy.summaryUnavailable")
+                ? t(energyUnavailableLabel(scopeIssue))
                 : !summary || consumption === null
                   ? t("common.noData")
                   : summary.complete
@@ -162,7 +167,7 @@ export function PropertyEnergyOverview({ state, propertyId, propertyName, units,
               <div><h4>{row.name}</h4><span role="status">{status}</span></div>
               <strong>{formatEnergy(consumption)}</strong>
             </div>
-            {row.hasUsageSource && summaryState === "unavailable" && <button type="button" className="secondary-button" onClick={() => { void row.query?.refetch(); }}>{t("common.retry")}</button>}
+            {!scopeIssue && row.hasUsageSource && summaryState === "unavailable" && <button type="button" className="secondary-button" onClick={() => { void row.query?.refetch(); }}>{t("common.retry")}</button>}
             <span className="property-energy-share" aria-hidden="true"><i style={{ "--property-energy-share": `${share}%` } as CSSProperties} /></span>
             <dl>
               <div><dt>{t("energy.currentPower")}</dt><dd>{formatPower(row.currentPower)}</dd></div>

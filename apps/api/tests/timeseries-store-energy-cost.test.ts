@@ -6,9 +6,9 @@ describe("TimeseriesStore power-cost aggregation", () => {
   it("integrates power with a bounded hold against persisted price intervals", async () => {
     const pool = new FakePool(({ text }) => {
       if (text.includes("ORDER BY bucket_seconds DESC, day_start")) return queryResult([
-        { day_start: new Date("2026-07-16T00:00:00.000Z"), bucket_seconds: 3_600 },
-        { day_start: new Date("2026-07-17T00:00:00.000Z"), bucket_seconds: 900 },
-        { day_start: new Date("2026-07-17T00:00:00.000Z"), bucket_seconds: 60 },
+        { day_start: new Date("2026-07-16T00:00:00.000Z"), bucket_seconds: 3_600, ready: true },
+        { day_start: new Date("2026-07-17T00:00:00.000Z"), bucket_seconds: 900, ready: true },
+        { day_start: new Date("2026-07-17T00:00:00.000Z"), bucket_seconds: 60, ready: true },
       ]);
       return text.includes("rollup.metric = $6::TEXT") ? queryResult([{
         coverage_complete: true,

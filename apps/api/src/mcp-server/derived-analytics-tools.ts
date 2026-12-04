@@ -1,43 +1,19 @@
-import { ANALYTICS_AGGREGATIONS, type AnalyticsAggregation, type AnalyticsSampleQuality, type CalendarComparisonRequest } from "@climate-twin/contracts";
+import { ANALYTICS_AGGREGATIONS, withSignal, type AnalyticsAggregation, type AnalyticsSampleQuality, type CalendarComparisonRequest } from "@climate-twin/contracts";
 import { requireMcpHouse, requireMcpHouseSensor } from "./validation.js";
 import { outdoorLocationKey } from "../db.js";
-import { DAILY_ANALYTICS_ALGORITHM_VERSION } from "../daily-analytics-findings.js";
+import { readDailyAnalyticsFindings } from "../daily-analytics-findings/read.js";
 import { configuredHeatPumpConnectionIds } from "../analytics/heat-pump-evidence.js";
 import type { McpRuntime } from "./runtime.js";
 import { compareCalendarPeriods } from "../analytics/calendar-comparison/service.js";
+import { analyticsMeasurementReadOptions } from "../analytics/query/measurement-lineage.js";
+import { requireAnalyticsDataMode, withAnalyticsDataMode } from "../analytics/data-mode.js";
 import { getHomePerformance } from "../analytics/home-performance/service.js";
 import { getHomeMonitoringCollection, getHomeMonitoringDetail, loadHomeMonitoringHistory } from "../analytics/home-monitoring/service.js";
 import { objectArguments, optionalToolString, requiredToolString } from "./arguments.js";
 
-export function dailyAnalyticsFindings(runtime: McpRuntime, args: Record<string, unknown>): object {
-  const { database } = runtime;
-  const house = requireMcpHouse(database, requiredToolString(args, "houseId"));
-  const dataMode = database.isRealDataMode() ? "live" : "demo";
-  const stored = database.dailyAnalyticsFindings(house.id, dataMode);
-  const staleAlgorithm = Boolean(
-    stored?.snapshot
-    && stored.snapshot.algorithmVersion !== DAILY_ANALYTICS_ALGORITHM_VERSION,
-  );
-  return {
-    snapshot: stored?.snapshot ?? null,
-    status: {
-      state: stored?.lastError
-        ? "failed"
-        : staleAlgorithm
-          ? "stale-algorithm"
-          : stored?.snapshot
-            ? "ready"
-            : "pending",
-      lastAttemptAt: stored?.lastAttemptAt ?? null,
-      lastError: stored?.lastError ?? null,
-      ...(staleAlgorithm && stored?.snapshot
-        ? {
-            expectedAlgorithmVersion: DAILY_ANALYTICS_ALGORITHM_VERSION,
-            actualAlgorithmVersion: stored.snapshot.algorithmVersion,
-          }
-        : {}),
-    },
-  };
+export function dailyAnalyticsFindings(runtime: McpRuntime, args: Record<string, unknown>, signal?: AbortSignal) {
+  const house = requireMcpHouse(runtime.database, requiredToolString(args, "houseId"));
+  return readDailyAnalyticsFindings(runtime, house.id, signal);
 }
 
 const aggregations = new Set<AnalyticsAggregation>([
@@ -107,26 +83,32 @@ function monitoringContext(runtime: McpRuntime, evaluatedAt: string) {
   };
 }
 
-export async function homePerformance(runtime: McpRuntime, args: Record<string, unknown>) {
+export async function homePerformance(runtime: McpRuntime, args: Record<string, unknown>, signal?: AbortSignal) {
   const { config, database, telemetryReader } = runtime;
   const house = requireMcpHouse(database, requiredToolString(args, "houseId"));
   const evaluatedAt = new Date().toISOString();
-  return getHomePerformance({
+  const dataMode = database.isRealDataMode() ? "live" : "demo";
+  return runtime.analyticsWorkLimiter.run("home-performance", async () => getHomePerformance({
     house,
     sensors: database.listSensors(house.id).filter((sensor) => sensor.enabled),
     definitions: database.listMeasurementDefinitions(false),
-    dataMode: database.isRealDataMode() ? "live" : "demo",
+    dataMode,
     database,
     telemetryReader,
     heatPumpConnectionIds: configuredHeatPumpConnectionIds(config.greeConnections, house.id),
     evaluatedAt,
-  });
+    ...await analyticsMeasurementReadOptions(runtime, signal),
+    ...withSignal(signal),
+  }), signal);
 }
 
-export async function homeMonitoring(runtime: McpRuntime, args: Record<string, unknown>) {
+export async function homeMonitoring(runtime: McpRuntime, args: Record<string, unknown>, signal?: AbortSignal) {
   const { database, telemetryReader } = runtime;
   const evaluatedAt = new Date().toISOString();
-  const context = monitoringContext(runtime, evaluatedAt);
+  const base = monitoringContext(runtime, evaluatedAt);
+  const readOptions = await analyticsMeasurementReadOptions(runtime, signal);
+  requireAnalyticsDataMode(database, base.dataMode);
+  const context = { ...base, ...readOptions };
   const houseId = optionalToolString(args, "houseId");
   if (houseId) {
     const house = requireMcpHouse(database, houseId);
@@ -134,12 +116,15 @@ export async function homeMonitoring(runtime: McpRuntime, args: Record<string, u
       house,
       sensors: database.listSensors(house.id).filter((sensor) => sensor.enabled),
     };
-    const measurementHistory = await loadHomeMonitoringHistory({
+    const measurementHistory = await runtime.analyticsWorkLimiter.run("home-monitoring-history", () => loadHomeMonitoringHistory({
       database,
       telemetryReader,
       scope,
       evaluatedAt,
-    });
+      ...withAnalyticsDataMode(context.lineage === "verified" ? context.dataMode : undefined),
+      ...withSignal(signal),
+    }), signal);
+    requireAnalyticsDataMode(database, context.dataMode);
     return getHomeMonitoringDetail({ ...context, measurementHistory }, scope);
   }
   return getHomeMonitoringCollection(
@@ -151,7 +136,7 @@ export async function homeMonitoring(runtime: McpRuntime, args: Record<string, u
   );
 }
 
-export async function calendarComparison(runtime: McpRuntime, args: Record<string, unknown>) {
+export async function calendarComparison(runtime: McpRuntime, args: Record<string, unknown>, signal?: AbortSignal) {
   const { database, telemetryReader } = runtime;
   const house = requireMcpHouse(database, requiredToolString(args, "houseId"));
   const sensorIds = stringList(args.sensorIds, "sensorIds", 50);
@@ -201,14 +186,18 @@ export async function calendarComparison(runtime: McpRuntime, args: Record<strin
       include: includedQualities as AnalyticsSampleQuality[],
     },
   };
-  return compareCalendarPeriods({
+  const result = await runtime.analyticsWorkLimiter.run("calendar-comparison", async () => compareCalendarPeriods({
     request,
     house,
     sensors,
     definition,
     telemetryReader,
     evaluatedAt: new Date().toISOString(),
-  });
+    ...await analyticsMeasurementReadOptions(runtime, signal),
+    ...(signal ? { signal } : {}),
+  }), signal);
+  requireAnalyticsDataMode(database, request.dataMode);
+  return result;
 }
 
 export const derivedAnalyticsToolDefinitions = [

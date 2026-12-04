@@ -8,6 +8,9 @@ import { HEAT_PUMP_SENSOR_TAG } from "../heat-pump-measurements.js";
 import type { McpRuntime } from "./runtime.js";
 import { isThermalIsolationTemperatureSensor, runThermalIsolationAsync } from "../analytics/thermal/isolation.js";
 import { optionalToolString, requiredToolString } from "./arguments.js";
+import { requireAnalyticsDataMode } from "../analytics/data-mode.js";
+import { verifiedMeasurementReadScope } from "../analytics/query/measurement-lineage.js";
+import { thermalMeasurementCoverage } from "../analytics/thermal/measurement-coverage.js";
 
 export async function thermalSimulation(
   runtime: McpRuntime,
@@ -28,7 +31,8 @@ export async function thermalSimulation(
     "scenarioOutdoorTemperatureC",
   );
   const boundaryPaddingMs = 2 * 3_600_000;
-  return runMcpThermalWork({
+  const scope = await verifiedMeasurementReadScope(runtime, signal);
+  const result = await runMcpThermalWork({
     subjects: [sensor],
     ...withSignal(signal),
     readIndoor: (subject, readSignal) => telemetryReader.thermalMeasurementHistory({
@@ -38,6 +42,7 @@ export async function thermalSimulation(
       to,
       bucketMinutes: 5,
       limitPerMetric: 5_000,
+      ...scope,
       ...withSignal(readSignal),
     }),
     readOutdoor: (readSignal) => telemetryReader.outdoorTemperatureHistory({
@@ -72,6 +77,8 @@ export async function thermalSimulation(
       }, undefined, withSignal(completionSignal));
     },
   });
+  if (scope.dataMode) requireAnalyticsDataMode(database, scope.dataMode);
+  return result;
 }
 
 export async function thermalIsolation(
@@ -83,19 +90,20 @@ export async function thermalIsolation(
   const house = requireMcpHouse(database, requiredToolString(args, "houseId"));
   const { from, to } = mcpThermalDateRange(optionalToolString(args, "from"), optionalToolString(args, "to"));
   const sensorCandidates = database.listSensors(house.id).filter((sensor) => sensor.enabled);
-  const sensorsWithTemperatureHistory = new Set(
-    (await telemetryReader.measurementCoverage({
-      sensorIds: sensorCandidates.map((sensor) => sensor.id),
-      metrics: ["temperature"],
-      ...withSignal(signal),
-    })).records.map((coverage) => coverage.sensorId),
-  );
+  const scope = await verifiedMeasurementReadScope(runtime, signal);
+  const coverage = await thermalMeasurementCoverage(telemetryReader, {
+    sensorIds: sensorCandidates.map((sensor) => sensor.id),
+    metrics: ["temperature"],
+    ...scope,
+    ...withSignal(signal),
+  });
+  const sensorsWithTemperatureHistory = new Set(coverage.map((item) => item.sensorId));
   signal?.throwIfAborted();
   const sensors = sensorCandidates.filter((sensor) =>
     isThermalIsolationTemperatureSensor(sensor, sensorsWithTemperatureHistory.has(sensor.id)));
   if (sensors.length > 64) throw new Error("Thermal isolation comparison supports at most 64 temperature sensors");
   const boundaryPaddingMs = 2 * 3_600_000;
-  return runMcpThermalWork({
+  const result = await runMcpThermalWork({
     subjects: sensors,
     ...withSignal(signal),
     readOutdoor: (readSignal) => telemetryReader.outdoorTemperatureHistory({
@@ -113,6 +121,7 @@ export async function thermalIsolation(
       to,
       bucketMinutes: 5,
       limitPerMetric: 5_000,
+      ...scope,
       ...withSignal(readSignal),
     }),
     complete: ({ indoor, outdoor }, completionSignal) => {
@@ -139,4 +148,6 @@ export async function thermalIsolation(
       }, withSignal(completionSignal));
     },
   });
+  if (scope.dataMode) requireAnalyticsDataMode(database, scope.dataMode);
+  return result;
 }

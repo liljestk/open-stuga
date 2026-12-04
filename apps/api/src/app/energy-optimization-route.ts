@@ -5,6 +5,8 @@ import { localAuthorizationFingerprint, requestPrincipal } from "./support/local
 import { safeInteger } from "./support/query-fields.js";
 import { withResponseSignal } from "./response-signal.js";
 import type { ApiRouteRegistrationContext } from "./route-registration-context.js";
+import { requireScopedAnalyticsDataMode } from "../analytics/data-mode.js";
+import { verifiedMeasurementReadScope } from "../analytics/query/measurement-lineage.js";
 
 type Context = ApiRouteRegistrationContext;
 const REFRESH_MS = 30_000;
@@ -28,13 +30,19 @@ export function registerEnergyOptimizationRoute(context: Context): () => void {
     }
     const hours = safeInteger(request.query.windowHours, 2, 1, 12);
     const now = new Date();
-    const key = JSON.stringify([propertyId, hours, Math.floor(now.getTime() / REFRESH_MS),
-      localAuthorizationFingerprint(requestPrincipal(response)), property.updatedAt,
-      context.database.getPropertyElectricityConfig(propertyId)]);
-    const report = await withResponseSignal(response, signal => cache.getOrLoad(key, sharedSignal => (
-      context.analyticsWorkLimiter.run("energy-optimization",
-        () => context.energyOptimizer.report(propertyId, hours, now, sharedSignal), sharedSignal)
-    ), { signal, serveStale: false }));
+    const report = await withResponseSignal(response, async (signal) => {
+      const { dataMode } = await verifiedMeasurementReadScope(context, signal);
+      const key = JSON.stringify([propertyId, hours, Math.floor(now.getTime() / REFRESH_MS),
+        localAuthorizationFingerprint(requestPrincipal(response)), property.updatedAt,
+        context.database.getPropertyElectricityConfig(propertyId), dataMode ?? "compatibility",
+        dataMode === undefined ? null : context.database.telemetryHistoryRevision()]);
+      const result = await cache.getOrLoad(key, sharedSignal => (
+        context.analyticsWorkLimiter.run("energy-optimization",
+          () => context.energyOptimizer.report(propertyId, hours, now, sharedSignal), sharedSignal)
+      ), { signal, serveStale: false });
+      requireScopedAnalyticsDataMode(context.database, dataMode);
+      return result;
+    });
     response.json({ report });
   });
   return () => { removeWake(); removeStats(); cache.clear(); };

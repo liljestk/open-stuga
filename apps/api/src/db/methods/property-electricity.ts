@@ -9,6 +9,7 @@ import type { EnergyCostAggregateQuery, EnergyCostAggregateRecord, PowerCostAggr
 import { SQLITE_EFFECTIVE_PRICE_END, sqlitePriceOverlapSql } from "../support/electricity-price-overlap.js";
 import { localPowerCostAggregate } from "../local-power-cost.js";
 import { HourlyUsageAccumulator } from "../../electricity/hourly-usage.js";
+import { sqliteMeasurementReadSource } from "../measurement-read-source.js";
 
 function sqliteHourlyUsage(usageJson: string | null | undefined, pricedJson: string | null | undefined) {
   const hours = new HourlyUsageAccumulator();
@@ -201,16 +202,22 @@ registerDatabaseMethods({
      * counter resets contribute the new post-reset counter value.
      */
   energyCostAggregate(query: EnergyCostAggregateQuery): EnergyCostAggregateRecord {
+      const relation = sqliteMeasurementReadSource(this.db, query.dataMode);
+      const measurements = relation === "measurement_samples" ? `${relation} INDEXED BY idx_measurement_samples_sensor_metric_time` : relation;
+      const modeFilter = query.dataMode === undefined ? "" : "AND data_mode = ?";
+      const modeParameters = query.dataMode === undefined ? [] : [query.dataMode];
       const row = this.db.prepare(`WITH boundary_sample AS (
-          SELECT id, timestamp, value FROM measurement_samples INDEXED BY idx_measurement_samples_sensor_metric_time
+          SELECT id, timestamp, value FROM ${measurements}
           WHERE sensor_id = ? AND metric = 'energy' AND quality <> 'stale' AND timestamp < ?
             AND (? = 0 OR source NOT IN ('mock', 'replay'))
+            ${modeFilter}
           ORDER BY timestamp DESC, id DESC LIMIT 1
         ), window_samples AS (
-          SELECT id, timestamp, value FROM measurement_samples INDEXED BY idx_measurement_samples_sensor_metric_time
+          SELECT id, timestamp, value FROM ${measurements}
           WHERE sensor_id = ? AND metric = 'energy' AND quality <> 'stale'
             AND timestamp >= ? AND timestamp <= ?
             AND (? = 0 OR source NOT IN ('mock', 'replay'))
+            ${modeFilter}
         ), deduplicated AS (
           SELECT timestamp, value FROM (
             SELECT id, timestamp, value,
@@ -265,8 +272,8 @@ registerDatabaseMethods({
           (SELECT json_group_array(json_array(window_start, current_at, window_delta_kwh)) FROM normalized) AS usage_json,
           (SELECT json_group_array(json_array(overlap_start, overlap_end, allocated_kwh, raw_price_cents_per_kwh))
             FROM allocations) AS priced_json`)
-        .get(query.sensorId, query.from, query.excludeSynthetic ? 1 : 0,
-          query.sensorId, query.from, query.to, query.excludeSynthetic ? 1 : 0,
+        .get(query.sensorId, query.from, query.excludeSynthetic ? 1 : 0, ...modeParameters,
+          query.sensorId, query.from, query.to, query.excludeSynthetic ? 1 : 0, ...modeParameters,
           query.from, query.from, query.from, query.propertyId, query.propertyId) as unknown as EnergyCostAggregateRow;
       return {
         deltaCount: Number(row.delta_count ?? 0),
@@ -279,6 +286,7 @@ registerDatabaseMethods({
         maximumIntervalDurationMs: Number(row.maximum_interval_duration_ms ?? 0),
         coverageFrom: row.coverage_from,
         coverageUntil: row.coverage_until,
+        ...(query.dataMode === undefined ? {} : { dataMode: query.dataMode }),
       };
     },
   /**

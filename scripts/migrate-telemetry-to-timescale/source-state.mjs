@@ -28,8 +28,19 @@ import {
 } from ".././sqlite-snapshot-utils.mjs";
 
 import { MANIFEST_VERSION, SOURCE_TABLES, duplicateKeyRows, normalizedTimestampExpression, registerDestinationTimestampKey, tableExists } from "./configuration.mjs";
+import { lineageInventory, lineageInventoryExpressions } from "./lineage.mjs";
 
-export function inventoryTelemetrySource(database) {
+export async function acquireTelemetryMigrationLock(client, schema) {
+  const advisory = await client.query(
+    "SELECT pg_try_advisory_lock(hashtext('stugu-telemetry-migration'), hashtext($1)) AS acquired",
+    [schema],
+  );
+  if (!advisory.rows[0]?.acquired) {
+    throw new Error("Another telemetry migration or verification is active on this destination schema");
+  }
+}
+
+export function inventoryTelemetrySource(database, { measurementModeIdentities } = {}) {
   registerDestinationTimestampKey(database);
   const result = {};
   for (const [table, specification] of Object.entries(SOURCE_TABLES)) {
@@ -39,7 +50,10 @@ export function inventoryTelemetrySource(database) {
     }
     const columns = database.prepare(`PRAGMA table_info(${quoteSqliteIdentifier(table)})`).all()
       .map(({ name }) => String(name));
+    const scoped = table === "measurement_samples" && measurementModeIdentities;
+    const sourceKey = scoped ? [...specification.keyColumns, "data_mode"] : specification.keyColumns;
     const missingColumns = specification.requiredColumns.filter((column) => !columns.includes(column));
+    if (scoped && !columns.includes("data_mode")) missingColumns.push("data_mode");
     if (missingColumns.length > 0) {
       result[table] = { exists: true, status: "incompatible", columns, missingColumns };
       continue;
@@ -94,6 +108,7 @@ export function inventoryTelemetrySource(database) {
              ${invalidJsonTerms.length === 0 ? "0" : `SUM(${invalidJsonTerms.join(" + ")})`} AS invalid_json_values,
              ${populatedJsonTerms.length === 0 ? "0" : `SUM(${populatedJsonTerms.join(" + ")})`} AS populated_json_values,
              ${invalidInterval} AS invalid_intervals
+             ${lineageInventoryExpressions(table, columns)}
       FROM ${quoteSqliteIdentifier(table)}
     `).get();
     result[table] = {
@@ -108,8 +123,9 @@ export function inventoryTelemetrySource(database) {
       invalidNumericValues: Number(summary.invalid_numeric_values ?? 0),
       invalidJsonValues: Number(summary.invalid_json_values ?? 0),
       invalidIntervals: Number(summary.invalid_intervals ?? 0),
-      duplicateKeyRows: duplicateKeyRows(database, table, specification.keyColumns, specification.timeColumn),
-      sourceKey: specification.keyColumns,
+      duplicateKeyRows: duplicateKeyRows(database, table, sourceKey, specification.timeColumn),
+      sourceKey,
+      ...lineageInventory(summary),
       ...(optionalJsonColumns.length === 0 ? {} : {
         optionalJsonColumns: Object.fromEntries(optionalJsonColumns.map((column) => [
           column,
@@ -147,6 +163,12 @@ export function sourceBlockers(inventory) {
     if ((details.invalidIntervals ?? 0) > 0) {
       blockers.push(`${table} has ${details.invalidIntervals} interval(s) whose end is not after its start`);
     }
+    if (details.lineage?.invalidModes > 0) {
+      blockers.push(`${table} has ${details.lineage.invalidModes} invalid data mode value(s)`);
+    }
+    if (details.lineage?.invalidRecordingTimes > 0) {
+      blockers.push(`${table} has ${details.lineage.invalidRecordingTimes} invalid recording timestamp(s)`);
+    }
     if ((details.duplicateKeyRows ?? 0) > 0) {
       blockers.push(`${table} has ${details.duplicateKeyRows} row(s) that duplicate the destination natural key`);
     }
@@ -162,6 +184,10 @@ export function printInventory(inventory) {
     else {
       const range = details.rows === 0 ? "empty" : `${details.minimumTime} .. ${details.maximumTime}`;
       console.log(`  ${table}: ${details.rows} row(s), ${range}`);
+      if (details.lineage) {
+        const { demoRows, liveRows, unclassifiedRows, recordedRows } = details.lineage;
+        console.log(`    Data mode: ${demoRows} demo, ${liveRows} live, ${unclassifiedRows} unclassified. Recorded times: ${recordedRows}`);
+      }
     }
   }
 }

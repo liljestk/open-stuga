@@ -1,6 +1,6 @@
 import { withResponseSignal } from "../app/response-signal.js";
 import type express from "express";
-import type { House, MeasurementSample } from "@climate-twin/contracts";
+import type { DataMode, House, MeasurementSample } from "@climate-twin/contracts";
 import type { AppConfig } from "../config.js";
 import { outdoorLocationKey, type ClimateDatabase } from "../db.js";
 import { HEAT_PUMP_SENSOR_TAG } from "../heat-pump-measurements.js";
@@ -24,11 +24,15 @@ import {
   type HeatPumpExclusionWindow,
 } from "./heat-pump-evidence.js";
 import type { AnalyticsWorkLimiter } from "./work-limiter.js";
+import { requireAnalyticsDataMode } from "./data-mode.js";
+import { verifiedMeasurementReadScope, type AnalyticsMeasurementStorage } from "./query/measurement-lineage.js";
+import { thermalMeasurementCoverage } from "./thermal/measurement-coverage.js";
 
 export interface ThermalAnalyticsRouteContext {
   app: express.Express;
   prefix: string;
-  config: Pick<AppConfig, "greeConnections">;
+  config: Pick<AppConfig, "greeConnections" | "analyticsMeasurementLineage">;
+  timeseries: AnalyticsMeasurementStorage["timeseries"];
   database: ClimateDatabase;
   telemetryReader: HybridTelemetryReader;
   analyticsWorkLimiter: AnalyticsWorkLimiter;
@@ -90,6 +94,18 @@ function passiveIntervals(window: HeatPumpExclusionWindow) {
   return window.summary.evidenceState === "not-present" ? {} : { passiveIntervals: window.passiveIntervals };
 }
 
+function withThermalEvidence<T>(context: ThermalAnalyticsRouteContext, options: {
+  response: express.Response;
+  operation: string;
+}, compute: (signal: AbortSignal, scope: { dataMode?: DataMode }) => Promise<T>): Promise<T> {
+  return withResponseSignal(options.response, (signal) => context.analyticsWorkLimiter.run(options.operation, async () => {
+    const scope = await verifiedMeasurementReadScope(context, signal);
+    const result = await compute(signal, scope);
+    if (scope.dataMode) requireAnalyticsDataMode(context.database, scope.dataMode);
+    return result;
+  }, signal));
+}
+
 export function registerThermalAnalyticsRoutes(context: ThermalAnalyticsRouteContext): void {
   context.app.get(`${context.prefix}/houses/:id/thermal-simulation`, async (request, response) => {
     const house = requireVisibleHouse(context, response, request.params.id as string);
@@ -108,7 +124,7 @@ export function registerThermalAnalyticsRoutes(context: ThermalAnalyticsRouteCon
     const horizonHours = safeInteger(request.query.horizonHours, 12, 0, 72);
     const scenarioOutdoorTemperatureC = optionalQueryNumber(request.query.scenarioOutdoorTemperatureC, "scenarioOutdoorTemperatureC");
     const startedAt = performance.now();
-    const result = await withResponseSignal(response, (signal) => context.analyticsWorkLimiter.run("thermal-simulation", async () => {
+    const result = await withThermalEvidence(context, { response, operation: "thermal-simulation" }, async (signal, scope) => {
       const [indoorRead, outdoorRead] = await Promise.all([
         context.telemetryReader.thermalMeasurementHistory({
           sensorId: sensor.id,
@@ -117,6 +133,7 @@ export function registerThermalAnalyticsRoutes(context: ThermalAnalyticsRouteCon
           to,
           bucketMinutes: 5,
           limitPerMetric: 5_000,
+          ...scope,
           signal,
         }),
         outdoorTemperatures(context, house, from, to, signal),
@@ -136,7 +153,8 @@ export function registerThermalAnalyticsRoutes(context: ThermalAnalyticsRouteCon
         hvacExclusion: filtered.summary,
         ...passiveIntervals(window),
       }, undefined, { signal });
-    }, signal));
+    });
+    response.setHeader("cache-control", "no-store");
     response.setHeader(
       "server-timing",
       `thermal-simulation;dur=${(performance.now() - startedAt).toFixed(1)}`,
@@ -148,60 +166,62 @@ export function registerThermalAnalyticsRoutes(context: ThermalAnalyticsRouteCon
     const { from, to } = calibrationRange(request, "thermal isolation");
     const sensorCandidates = context.database.listSensors(house.id)
       .filter((sensor) => sensor.enabled && context.visibility(response).sensor(sensor.id));
-    const sensorsWithTemperatureHistory = new Set(
-      (await context.telemetryReader.measurementCoverage({
+    const startedAt = performance.now();
+    const result = await withThermalEvidence(context, { response, operation: "thermal-isolation" }, async (signal, scope) => {
+      const coverage = await thermalMeasurementCoverage(context.telemetryReader, {
         sensorIds: sensorCandidates.map((sensor) => sensor.id),
         metrics: ["temperature"],
-      })).records
-        .map((coverage) => coverage.sensorId),
-    );
-    const sensors = sensorCandidates.filter((sensor) =>
-      isThermalIsolationTemperatureSensor(sensor, sensorsWithTemperatureHistory.has(sensor.id)));
-    if (sensors.length > 64) {
-      throw new HttpError(422, "THERMAL_SCOPE_TOO_LARGE", "thermal isolation comparison supports at most 64 temperature sensors per request");
-    }
-    const startedAt = performance.now();
-    const result = await withResponseSignal(response, (signal) => sensors.length === 0
-      ? runThermalIsolationIsolated({
-        house,
-        sensors,
-        indoorSamplesBySensor: new Map<string, MeasurementSample[]>(),
-        outdoorSamples: [],
-        from,
-        to,
-      }, signal)
-      : context.analyticsWorkLimiter.run("thermal-isolation", async () => {
-        const [outdoorRead, indoorReads] = await Promise.all([
-          outdoorTemperatures(context, house, from, to, signal),
-          mapWithConcurrency(sensors, 2, (sensor) => (
-            context.telemetryReader.thermalMeasurementHistory({
-              sensorId: sensor.id,
-              metrics: ["temperature"],
-              from,
-              to,
-              bucketMinutes: 5,
-              limitPerMetric: 5_000,
-              signal,
-            })
-          )),
-        ]);
-        const indoorSamplesBySensor = new Map(sensors.map((sensor, index) => [
-          sensor.id,
-          indoorReads[index]!.records,
-        ]));
-        const window = heatPumpWindow(context, house, from, to);
-        const filtered = filterHeatPumpAffectedSampleMap(indoorSamplesBySensor, window, HEAT_PUMP_SETTLE_MS);
+        ...scope,
+        signal,
+      });
+      const sensorsWithTemperatureHistory = new Set(coverage.map((item) => item.sensorId));
+      const sensors = sensorCandidates.filter((sensor) =>
+        isThermalIsolationTemperatureSensor(sensor, sensorsWithTemperatureHistory.has(sensor.id)));
+      if (sensors.length > 64) {
+        throw new HttpError(422, "THERMAL_SCOPE_TOO_LARGE", "thermal isolation comparison supports at most 64 temperature sensors per request");
+      }
+      if (sensors.length === 0) {
         return runThermalIsolationIsolated({
           house,
           sensors,
-          indoorSamplesBySensor: filtered.samplesBySensor,
-          outdoorSamples: outdoorRead.records,
+          indoorSamplesBySensor: new Map<string, MeasurementSample[]>(),
+          outdoorSamples: [],
           from,
           to,
-          hvacExclusion: filtered.summary,
-          ...passiveIntervals(window),
         }, signal);
-      }, signal));
+      }
+      const [outdoorRead, indoorReads] = await Promise.all([
+        outdoorTemperatures(context, house, from, to, signal),
+        mapWithConcurrency(sensors, 2, (sensor) => (
+          context.telemetryReader.thermalMeasurementHistory({
+            sensorId: sensor.id,
+            metrics: ["temperature"],
+            from,
+            to,
+            bucketMinutes: 5,
+            limitPerMetric: 5_000,
+            ...scope,
+            signal,
+          })
+        )),
+      ]);
+      const indoorSamplesBySensor = new Map(sensors.map((sensor, index) => [
+        sensor.id,
+        indoorReads[index]!.records,
+      ]));
+      const window = heatPumpWindow(context, house, from, to);
+      const filtered = filterHeatPumpAffectedSampleMap(indoorSamplesBySensor, window, HEAT_PUMP_SETTLE_MS);
+      return runThermalIsolationIsolated({
+        house,
+        sensors,
+        indoorSamplesBySensor: filtered.samplesBySensor,
+        outdoorSamples: outdoorRead.records,
+        from,
+        to,
+        hvacExclusion: filtered.summary,
+        ...passiveIntervals(window),
+      }, signal);
+    });
     response.setHeader("cache-control", "no-store");
     response.setHeader(
       "server-timing",
@@ -214,26 +234,28 @@ export function registerThermalAnalyticsRoutes(context: ThermalAnalyticsRouteCon
     const { from, to } = calibrationRange(request, "moisture response");
     const sensorCandidates = context.database.listSensors(house.id)
       .filter((sensor) => sensor.enabled && context.visibility(response).sensor(sensor.id));
-    const coverage = (await context.telemetryReader.measurementCoverage({
-      sensorIds: sensorCandidates.map((sensor) => sensor.id),
-      metrics: ["temperature", "humidity"],
-    })).records;
-    const sensorsWithTemperature = new Set(
-      coverage.filter((item) => item.metric === "temperature").map((item) => item.sensorId),
-    );
-    const sensorsWithHumidity = new Set(
-      coverage.filter((item) => item.metric === "humidity").map((item) => item.sensorId),
-    );
-    const sensors = sensorCandidates.filter((sensor) => isMoistureResponseSensor(
-      sensor,
-      sensorsWithTemperature.has(sensor.id),
-      sensorsWithHumidity.has(sensor.id),
-    ));
-    if (sensors.length > 64) {
-      throw new HttpError(422, "MOISTURE_SCOPE_TOO_LARGE", "moisture response comparison supports at most 64 paired climate sensors per request");
-    }
     const startedAt = performance.now();
-    const result = await withResponseSignal(response, (signal) => context.analyticsWorkLimiter.run("moisture-response", async () => {
+    const result = await withThermalEvidence(context, { response, operation: "moisture-response" }, async (signal, scope) => {
+      const coverage = await thermalMeasurementCoverage(context.telemetryReader, {
+        sensorIds: sensorCandidates.map((sensor) => sensor.id),
+        metrics: ["temperature", "humidity"],
+        ...scope,
+        signal,
+      });
+      const sensorsWithTemperature = new Set(
+        coverage.filter((item) => item.metric === "temperature").map((item) => item.sensorId),
+      );
+      const sensorsWithHumidity = new Set(
+        coverage.filter((item) => item.metric === "humidity").map((item) => item.sensorId),
+      );
+      const sensors = sensorCandidates.filter((sensor) => isMoistureResponseSensor(
+        sensor,
+        sensorsWithTemperature.has(sensor.id),
+        sensorsWithHumidity.has(sensor.id),
+      ));
+      if (sensors.length > 64) {
+        throw new HttpError(422, "MOISTURE_SCOPE_TOO_LARGE", "moisture response comparison supports at most 64 paired climate sensors per request");
+      }
       const [outdoorRead, indoorReads] = await Promise.all([
         outdoorTemperatures(context, house, from, to, signal),
         mapWithConcurrency(sensors, 2, (sensor) => (
@@ -244,6 +266,7 @@ export function registerThermalAnalyticsRoutes(context: ThermalAnalyticsRouteCon
             to,
             bucketMinutes: 5,
             limitPerMetric: 5_000,
+            ...scope,
             signal,
           })
         )),
@@ -264,7 +287,7 @@ export function registerThermalAnalyticsRoutes(context: ThermalAnalyticsRouteCon
         hvacExclusion: filtered.summary,
         ...passiveIntervals(window),
       }, signal);
-    }, signal));
+    });
     response.setHeader("cache-control", "no-store");
     response.setHeader(
       "server-timing",

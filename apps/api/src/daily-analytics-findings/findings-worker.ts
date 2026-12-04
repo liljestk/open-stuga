@@ -8,9 +8,13 @@ import type {
   Sensor,
 } from "@climate-twin/contracts";
 import {
+  AnalyticsQueryError,
   analyticsDefinitionSemantics,
   buildAnalyticsResponse,
 } from "../analytics/query/analytics-query.js";
+import { executeAnalyticsQuery } from "../analytics/query/execute.js";
+import { analyticsMeasurementReadOptions } from "../analytics/query/measurement-lineage.js";
+import { requireAnalyticsDataMode } from "../analytics/data-mode.js";
 import { buildAnalyticsResponseFromRollup, planAnalyticsRollup } from "../analytics/query/rollup-plan.js";
 import {
   ClimateDatabase,
@@ -71,6 +75,8 @@ export async function mapWithConcurrency<T, R>(
 export class DailyAnalyticsFindingsWorker {
   readonly #database: ClimateDatabase;
   readonly #telemetryReader: HybridTelemetryReader;
+  readonly #reconcileArchive: DailyAnalyticsFindingsWorkerOptions["reconcileArchive"];
+  readonly #measurementStorage: DailyAnalyticsFindingsWorkerOptions["measurementStorage"];
   readonly #intervalMs: number;
   readonly #startupJitterMs: number;
   readonly #now: () => number;
@@ -83,6 +89,8 @@ export class DailyAnalyticsFindingsWorker {
   constructor(options: DailyAnalyticsFindingsWorkerOptions) {
     this.#database = options.database;
     this.#telemetryReader = options.telemetryReader;
+    this.#reconcileArchive = options.reconcileArchive;
+    this.#measurementStorage = options.measurementStorage;
     this.#intervalMs = Math.max(60_000, Math.trunc(options.intervalMs ?? DEFAULT_INTERVAL_MS));
     this.#startupJitterMs = Math.max(0, Math.trunc(options.startupJitterMs ?? DEFAULT_STARTUP_JITTER_MS));
     this.#now = options.now ?? Date.now;
@@ -132,27 +140,44 @@ export class DailyAnalyticsFindingsWorker {
     try {
       const houses = this.#database.listHouses();
       summary.houses = houses.length;
+      const lineage = this.#measurementStorage?.config.analyticsMeasurementLineage === "verified" ? "verified" : undefined;
+      const selection: { lineage?: "verified" } = lineage ? { lineage } : {};
       await mapWithConcurrency(houses, 2, async (house) => {
         const dataMode: DataMode = this.#database.isRealDataMode() ? "live" : "demo";
         const periods = dailyFindingPeriods(this.#now(), house.timezone);
-        const stored = this.#database.dailyAnalyticsFindings(house.id, dataMode);
-        if (!force && stored?.snapshot?.evaluatedThrough === periods.evaluatedThrough
-          && stored.snapshot.algorithmVersion === DAILY_ANALYTICS_ALGORITHM_VERSION) {
-          summary.skipped += 1;
-          return;
-        }
+        const stored = this.#database.dailyAnalyticsFindings(house.id, dataMode, lineage);
         try {
+          if (this.#measurementStorage) await analyticsMeasurementReadOptions(this.#measurementStorage);
+          requireAnalyticsDataMode(this.#database, dataMode);
+          const evidence = this.#database.watchDailyFindingsEvidence({
+            houseId: house.id,
+            dataMode,
+            locationKey: house.location ? outdoorLocationKey(house.location) : null,
+            windows: [periods.current, ...periods.baseline],
+            ...selection,
+          });
+          if (!force && !stored?.lastError && evidence.current && this.#isCurrentSnapshot(stored?.snapshot, periods)) {
+            summary.skipped += 1;
+            return;
+          }
+          // Flush archive-bound history before a ready aggregate or hot-tail
+          // shortcut can hide a late insert from this calculation.
+          await this.#reconcileArchive?.().catch(() => undefined);
           const snapshot = await this.#generateHouse(house, dataMode, periods);
-          this.#database.saveDailyAnalyticsFindings(snapshot);
+          if (!this.#database.saveDailyAnalyticsFindings(snapshot, evidence.revision, lineage)) {
+            summary.skipped += 1;
+            return;
+          }
           summary.generated += 1;
           summary.findings += snapshot.findings.length;
         } catch (error) {
           const detail = errorMessage(error);
           summary.failed += 1;
           summary.lastError = detail;
-          if (this.#database.getHouse(house.id)) {
-            this.#database.recordDailyAnalyticsFindingsFailure(house.id, dataMode, new Date(this.#now()).toISOString(), detail);
-          }
+          this.#database.recordDailyAnalyticsFindingsFailure({
+            houseId: house.id, dataMode, attemptedAt: new Date(this.#now()).toISOString(), error: detail,
+            ...selection,
+          });
         }
       });
     } catch (error) {
@@ -163,6 +188,16 @@ export class DailyAnalyticsFindingsWorker {
       this.#status.lastRun = { ...summary };
     }
     return { ...summary };
+  }
+
+  #isCurrentSnapshot(snapshot: DailyAnalyticsFindingsSnapshot | null | undefined, periods: FindingPeriods): boolean {
+    return snapshot?.evaluatedThrough === periods.evaluatedThrough
+      && snapshot.algorithmVersion === DAILY_ANALYTICS_ALGORITHM_VERSION
+      && !snapshot.warnings.includes("archive-incomplete");
+  }
+
+  #verifiedScope(dataMode: DataMode): { dataMode?: DataMode } {
+    return this.#measurementStorage?.config.analyticsMeasurementLineage === "verified" ? { dataMode } : {};
   }
 
   async #generateHouse(house: House, dataMode: DataMode, periods: FindingPeriods): Promise<DailyAnalyticsFindingsSnapshot> {
@@ -191,6 +226,7 @@ export class DailyAnalyticsFindingsWorker {
       const coverage = await this.#telemetryReader.measurementCoverage({
         sensorIds: sensors.map((sensor) => sensor.id),
         metrics: definitions.map((definition) => definition.id),
+        ...this.#verifiedScope(dataMode),
       });
       if (!coverage.complete) warnings.add("archive-incomplete");
       const sensorById = new Map(sensors.map((sensor) => [sensor.id, sensor]));
@@ -279,6 +315,13 @@ export class DailyAnalyticsFindingsWorker {
   ): Promise<PeriodValue | null> {
     try {
       const request = this.#measurementRequest(sensor, definition, dataMode, period);
+      if (this.#verifiedScope(dataMode).dataMode !== undefined) {
+        const response = await executeAnalyticsQuery({
+          request, sensors: [sensor], definitions: [definition], telemetryReader: this.#telemetryReader,
+          generatedAt: new Date(this.#now()).toISOString(), sourcePointLimit: HISTORY_LIMIT, lineage: "verified",
+        });
+        return aggregateAnalyticsSeries(response.series[0]!, period);
+      }
       const entities = [{ id: sensor.id, label: sensor.name }];
       const rollupPlan = planAnalyticsRollup({ request, definitions: [definition], entities });
       if (rollupPlan) {
@@ -310,6 +353,10 @@ export class DailyAnalyticsFindingsWorker {
         && sample.timestamp < period.end && sample.quality !== "stale");
       return this.#aggregateSamples(records, sensor, definition, dataMode, period, read.provenance.archiveState);
     } catch (error) {
+      if (error instanceof AnalyticsQueryError && error.code === "ANALYTICS_SOURCE_POINT_LIMIT_EXCEEDED") {
+        warnings.add("source-truncated");
+        return null;
+      }
       if (error instanceof IncompleteTelemetryHistoryError) {
         warnings.add("archive-incomplete");
         return null;
@@ -374,6 +421,7 @@ export class DailyAnalyticsFindingsWorker {
           from: period.start,
           to: period.end,
           limit: HISTORY_LIMIT,
+          ...this.#verifiedScope(dataMode),
         });
         if (read.records.length >= HISTORY_LIMIT) {
           warnings.add("source-truncated");

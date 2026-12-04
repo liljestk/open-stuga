@@ -2,7 +2,7 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DailyAnalyticsFindingsResponse } from "@climate-twin/contracts";
-import { api } from "../../api";
+import { api, ApiRequestError } from "../../api";
 import { createDemoState } from "../../domain";
 import { I18nProvider } from "../../i18n";
 import { DailyAnalyticsFindings } from "./DailyAnalyticsFindings";
@@ -10,6 +10,26 @@ import { DailyAnalyticsFindings } from "./DailyAnalyticsFindings";
 afterEach(() => vi.restoreAllMocks());
 
 describe("DailyAnalyticsFindings", () => {
+  it("retries after verified storage is prepared", async () => {
+    const state = createDemoState();
+    const house = state.houses[0]!;
+    const read = vi.spyOn(api, "analyticsFindings")
+      .mockRejectedValueOnce(new ApiRequestError(503, "ANALYTICS_VERIFIED_STORAGE_UNREADY", "Storage unavailable"))
+      .mockResolvedValueOnce({
+        snapshot: null,
+        status: { state: "pending", lastAttemptAt: null, lastError: null },
+      });
+    const user = userEvent.setup();
+    render(<I18nProvider><DailyAnalyticsFindings
+      house={house} definitions={state.measurementDefinitions} units="metric"
+    /></I18nProvider>);
+    expect((await screen.findByRole("alert")).textContent).toMatch(/Check the prepared stores/);
+    await user.click(screen.getByRole("button", { name: "Refresh" }));
+    expect(await screen.findByText("The first daily comparison is being prepared")).toBeTruthy();
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("explains an opening comparison and exposes its peer-period evidence", async () => {
     const state = createDemoState();
     const house = { ...state.houses[0]!, timezone: "UTC" };
@@ -41,6 +61,7 @@ describe("DailyAnalyticsFindings", () => {
 
     render(<I18nProvider><DailyAnalyticsFindings
       house={house}
+      dataMode="demo"
       definitions={state.measurementDefinitions}
       units="metric"
     /></I18nProvider>);
@@ -61,7 +82,7 @@ describe("DailyAnalyticsFindings", () => {
     await user.click(screen.getByText("Show 1 more findings"));
     expect(moreFindings.hasAttribute("open")).toBe(true);
     expect(screen.getByRole("heading", { level: 3, name: "Side door" })).not.toBeNull();
-    await waitFor(() => expect(api.analyticsFindings).toHaveBeenCalledWith(house.id, expect.any(AbortSignal)));
+    await waitFor(() => expect(api.analyticsFindings).toHaveBeenCalledWith(house.id, expect.any(AbortSignal), "demo"));
   });
 
   it("explains a weather-adjusted, coverage-scaled comparison and how clear it is", async () => {

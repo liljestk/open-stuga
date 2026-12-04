@@ -7,7 +7,7 @@ import type {
 import type { ClimateDatabase } from "../../db.js";
 import type { HybridTelemetryReader } from "../../timeseries/read-facade.js";
 import { zonedParts } from "../../daily-analytics-findings.js";
-import type { AnalyticsLowPriorityLease, AnalyticsWorkLimiter } from "../work-limiter.js";
+import { BACKGROUND_ANALYTICS_STARTUP_GRACE_MS, type AnalyticsLowPriorityLease, type AnalyticsWorkLimiter } from "../work-limiter.js";
 import {
   DERIVED_ANALYTICS_ALGORITHM_VERSIONS,
   DerivedAnalyticsComputer,
@@ -15,17 +15,18 @@ import {
 } from "./compute.js";
 import { DerivedAnalyticsStore } from "./store.js";
 import { DerivedAnalyticsDataModeError } from "./types.js";
-import type { DerivedResult, StoredDerivedJob } from "./types.js";
+import type { DerivedMeasurementLineage, DerivedResult, StoredDerivedJob } from "./types.js";
+import { analyticsMeasurementReadOptions, type AnalyticsMeasurementStorage } from "../query/measurement-lineage.js";
 
 const IDLE_POLL_MS = 60_000;
 const BETWEEN_JOBS_MS = 30_000;
-const STARTUP_GRACE_MS = 2 * 60_000;
 const MAX_BACKGROUND_CANDIDATES = 256;
 
 interface DerivedAnalyticsCoordinatorBaseOptions {
   now?: () => Date;
   algorithmVersions?: Readonly<Record<DurableDerivedAnalyticsKind, string>>;
   admitLowPriority?: () => boolean | Promise<boolean>;
+  measurementStorage?: Pick<AnalyticsMeasurementStorage, "config" | "timeseries">;
 }
 
 export type DerivedAnalyticsCoordinatorOptions = DerivedAnalyticsCoordinatorBaseOptions & (
@@ -53,6 +54,8 @@ export class DerivedAnalyticsCoordinator {
   readonly #algorithmVersions: Readonly<Record<DurableDerivedAnalyticsKind, string>>;
   readonly #admitLowPriority: () => boolean | Promise<boolean>;
   readonly #heatPumpConnectionIds: (houseId: string) => readonly string[];
+  readonly #measurementStorage: AnalyticsMeasurementStorage | undefined;
+  readonly #measurementLineage: DerivedMeasurementLineage;
   readonly #explicitIdentities = new Set<string>();
   #timer: ReturnType<typeof setTimeout> | null = null;
   #controller: AbortController | null = null;
@@ -68,7 +71,9 @@ export class DerivedAnalyticsCoordinator {
   ) {
     this.#database = database;
     this.#workLimiter = workLimiter;
-    this.#store = new DerivedAnalyticsStore(database.db, (options.now?.() ?? new Date()).toISOString());
+    this.#measurementStorage = options.measurementStorage && { database, ...options.measurementStorage };
+    this.#measurementLineage = this.#measurementStorage?.config.analyticsMeasurementLineage ?? "compatibility";
+    this.#store = new DerivedAnalyticsStore(database.db, (options.now?.() ?? new Date()).toISOString(), this.#measurementLineage);
     this.#now = options.now ?? (() => new Date());
     this.#heatPumpConnectionIds = options.heatPumpConnectionIds ?? (() => []);
     if (options.compute) {
@@ -91,8 +96,8 @@ export class DerivedAnalyticsCoordinator {
     // Appliance startup already has database reconciliation, integrations,
     // and health checks competing for a small CPU. Persisted analytics wait
     // through a fixed grace period; opening/refreshing a panel cannot shorten it.
-    this.#startupGuardUntil = Date.now() + STARTUP_GRACE_MS;
-    this.#schedule(STARTUP_GRACE_MS);
+    this.#startupGuardUntil = Date.now() + BACKGROUND_ANALYTICS_STARTUP_GRACE_MS;
+    this.#schedule(BACKGROUND_ANALYTICS_STARTUP_GRACE_MS);
   }
 
   async stop(): Promise<void> {
@@ -129,6 +134,7 @@ export class DerivedAnalyticsCoordinator {
       now,
       heatPumpConnectionIds: this.#heatPumpConnectionIds(input.houseId),
       algorithmVersions: this.#algorithmVersions,
+      measurementLineage: this.#measurementLineage,
     });
     const current = this.#store.artifactForIdentity(identity.identityKey);
     const latest = current ?? this.#store.latestArtifact(identity);
@@ -190,6 +196,7 @@ export class DerivedAnalyticsCoordinator {
       now,
       heatPumpConnectionIds: this.#heatPumpConnectionIds(input.houseId),
       algorithmVersions: this.#algorithmVersions,
+      measurementLineage: this.#measurementLineage,
     });
     const job = this.#store.enqueue(identity, now.toISOString(), true);
     this.#explicitIdentities.add(job.identityKey);
@@ -228,7 +235,7 @@ export class DerivedAnalyticsCoordinator {
       if (!job) return false;
       controller.signal.throwIfAborted();
       this.#assertActiveDataMode(job.dataMode);
-      const result = await this.#compute(job, controller.signal);
+      const result = await this.#computePrepared(job, controller.signal);
       // A fitter can resolve after stop() or after a mode-boundary callback.
       // Check cancellation at the last possible point before durable publish.
       controller.signal.throwIfAborted();
@@ -263,6 +270,13 @@ export class DerivedAnalyticsCoordinator {
       void this.#tick();
     }, delayMs);
     this.#timer.unref?.();
+  }
+
+  async #computePrepared(job: StoredDerivedJob, signal: AbortSignal): Promise<DerivedResult> {
+    if (job.measurementLineage === "verified" && this.#measurementStorage) {
+      await analyticsMeasurementReadOptions(this.#measurementStorage, signal);
+    }
+    return this.#compute(job, signal);
   }
 
   async #tick(): Promise<void> {
@@ -330,6 +344,7 @@ export class DerivedAnalyticsCoordinator {
           now,
           heatPumpConnectionIds: this.#heatPumpConnectionIds(house.id),
           algorithmVersions: this.#algorithmVersions,
+          measurementLineage: this.#measurementLineage,
         });
         const current = this.#store.latestArtifact(identity);
         if (current?.identityKey === identity.identityKey) continue;

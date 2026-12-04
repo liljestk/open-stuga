@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ThermalSimulationResult } from "@climate-twin/contracts";
 import { api } from "../../api";
+import { measurementScopeErrorCopy } from "./measurementScopeError";
 
 export interface ThermalSimulationOptions {
   from: string;
@@ -13,6 +14,7 @@ export function useThermalSimulation(houseId: string, sensorId: string | null) {
   const [result, setResult] = useState<ThermalSimulationResult | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(false);
+  const [scopeError, setScopeError] = useState<ReturnType<typeof measurementScopeErrorCopy>>();
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const requestSequence = useRef(0);
 
@@ -21,6 +23,7 @@ export function useThermalSimulation(houseId: string, sensorId: string | null) {
     setResult(null);
     setLoading(false);
     setError(false);
+    setScopeError(undefined);
     setElapsedSeconds(0);
   }, []);
 
@@ -46,13 +49,19 @@ export function useThermalSimulation(houseId: string, sensorId: string | null) {
       if (requestId !== requestSequence.current) return null;
       setResult(next);
       return next;
-    } catch {
-      if (requestId === requestSequence.current) setError(true);
+    } catch (caught) {
+      if (requestId === requestSequence.current) {
+        const code = caught && typeof caught === "object" && "code" in caught ? caught.code : null;
+        const copy = measurementScopeErrorCopy(code);
+        setScopeError(copy);
+        if (copy) setResult(null);
+        setError(true);
+      }
       return null;
     } finally {
       if (requestId === requestSequence.current) setLoading(false);
     }
   }, [houseId, sensorId]);
 
-  return { result, loading, error, elapsedSeconds, run, reset };
+  return { result, loading, error, scopeError, elapsedSeconds, run, reset };
 }

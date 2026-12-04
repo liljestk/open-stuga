@@ -8,6 +8,7 @@ import type {
 } from "@climate-twin/contracts";
 import { useI18n } from "../../i18n";
 import { useMoistureResponse } from "../../data/analytics/useMoistureResponse";
+import { measurementScopeErrorCopy } from "../../data/analytics/measurementScopeError";
 import { DerivedArtifactNotices } from "../../components/DerivedArtifactNotices";
 import { RefreshButton } from "../../components/RefreshButton";
 
@@ -99,6 +100,7 @@ export function MoistureResponsePanel({ house, embedded = false, dataMode = "rea
   const [windowHours, setWindowHours] = useState<number>(7 * 24);
   const activeDataMode = dataMode === "real" ? "live" as const : "demo" as const;
   const { result, status, loading, recalculating, error, errorCode, run } = useMoistureResponse(house.id, activeDataMode);
+  const scopeError = measurementScopeErrorCopy(errorCode, canRefresh);
 
   const load = useCallback(() => {
     void run({ windowDays: (windowHours / 24) as 1 | 7 | 14 });
@@ -135,7 +137,7 @@ export function MoistureResponsePanel({ house, embedded = false, dataMode = "rea
 
     {loading && !result && <output className="isolation-loading">{t("derived.loading")}</output>}
     <DerivedArtifactNotices status={status} hasResult={Boolean(result)} canRefresh={canRefresh} />
-    {error && <div className="isolation-error" role="alert"><TriangleAlert size={18} aria-hidden="true" /><div><strong>{t(errorCode === "MOISTURE_SCOPE_TOO_LARGE" ? "moisture.errorScope" : errorCode === "RANGE_TOO_LARGE" ? "moisture.errorRange" : "moisture.error")}</strong><p>{t(errorCode === "MOISTURE_SCOPE_TOO_LARGE" ? "moisture.errorScopeHelp" : errorCode === "RANGE_TOO_LARGE" ? "moisture.errorRangeHelp" : "moisture.errorHelp")}</p></div></div>}
+    {error && <div className="isolation-error" role="alert"><TriangleAlert size={18} aria-hidden="true" /><div><strong>{t(errorCode === "MOISTURE_SCOPE_TOO_LARGE" ? "moisture.errorScope" : errorCode === "RANGE_TOO_LARGE" ? "moisture.errorRange" : "moisture.error")}</strong><p>{t(scopeError ?? (errorCode === "MOISTURE_SCOPE_TOO_LARGE" ? "moisture.errorScopeHelp" : errorCode === "RANGE_TOO_LARGE" ? "moisture.errorRangeHelp" : "moisture.errorHelp"), { action: t("derived.recalculate") })}</p></div></div>}
     {houseEntry && <>
       <div className="isolation-house-summary">
         <article className="isolation-score-card">

@@ -26,6 +26,7 @@ import { TelemetryRetentionWorker } from "../timeseries/retention-worker.js";
 import { TelemetryOrderedRollupWorker } from "../timeseries/ordered-rollup-worker.js";
 import { AnalyticsWorkLimiter } from "../analytics/work-limiter.js";
 import { DerivedAnalyticsCoordinator } from "../analytics/derived-artifacts/coordinator.js";
+import { AdaptiveCollectionWorker } from "../analytics/adaptive-monitoring/collection-worker.js";
 import { configuredHeatPumpConnectionIds } from "../analytics/heat-pump-evidence.js";
 import { hostAllowsBackgroundWork } from "../analytics/background-admission.js";
 import {
@@ -61,7 +62,6 @@ export function createTelemetryServices(context: CoreDataServices) {
   const telemetryRetention = telemetryArchive && config.retentionDays > 0
       ? new TelemetryRetentionWorker(context.database, telemetryArchive, config.retentionDays)
       : null;
-  const telemetryOrderedRollups = timeseries ? new TelemetryOrderedRollupWorker(timeseries, { ready: () => ["syncing", "ready"].includes(telemetryArchive!.status().phase) }) : null;
   const telemetryReader = context.options.telemetryReader ?? new HybridTelemetryReader({
       local: context.database,
       archive: timeseries,
@@ -89,12 +89,30 @@ export function createTelemetryServices(context: CoreDataServices) {
       : async (): Promise<boolean> => hostAllowsBackgroundWork(
           await context.hostSystem.snapshot(),
         ));
+  const adaptiveCollection = new AdaptiveCollectionWorker({
+    database: context.database, limiter: analyticsWorkLimiter, admit: admitLowPriority, systemErrorLog: context.systemErrorLog,
+  });
+  let preferCanonicalRefresh = true;
+  const telemetryOrderedRollups = timeseries ? new TelemetryOrderedRollupWorker(timeseries, {
+    ready: () => ["syncing", "ready"].includes(telemetryArchive!.status().phase),
+    refreshAggregates: (signal) => analyticsWorkLimiter.runLowPriority("measurement-aggregate-refresh", async () => {
+      if (!telemetryArchive!.status().caughtUp || !await admitLowPriority()) return;
+      signal.throwIfAborted();
+      const control = { signal, timeoutMs: 15_000 };
+      const canonicalFirst = preferCanonicalRefresh;
+      preferCanonicalRefresh = !canonicalFirst;
+      if (canonicalFirst && await timeseries.refreshNextCanonicalMeasurementDay(control)) return;
+      const verified = await timeseries.refreshNextVerifiedMeasurementDay(control);
+      if (!canonicalFirst && !verified) await timeseries.refreshNextCanonicalMeasurementDay(control);
+    }, signal),
+  }) : null;
   const derivedAnalytics = new DerivedAnalyticsCoordinator(
       context.database,
       telemetryReader,
       analyticsWorkLimiter,
       {
         admitLowPriority,
+        measurementStorage: { config, timeseries },
         heatPumpConnectionIds: (houseId) => configuredHeatPumpConnectionIds(
           context.config.greeConnections,
           houseId,
@@ -105,11 +123,14 @@ export function createTelemetryServices(context: CoreDataServices) {
   const dailyAnalyticsFindings = new DailyAnalyticsFindingsWorker({
       database: context.database,
       telemetryReader,
+      measurementStorage: { database: context.database, config, timeseries },
+      reconcileArchive: async () => { await telemetryArchive?.reconcileNow(); },
       ...(context.options.dailyAnalyticsNow ? { now: context.options.dailyAnalyticsNow } : {}),
     });
   const scheduledDataExports = new ScheduledDataExportService({
       database: context.database,
       telemetryReader,
+      measurementStorage: { config, timeseries },
       destinations: context.exportDestinations,
       people: context.localAuth,
       dataOperations: context.dataOperations,
@@ -133,12 +154,13 @@ export function createTelemetryServices(context: CoreDataServices) {
       {
         meterRole: (sensorId) => context.database.getSensor(sensorId)?.energyMeterRole ?? "standalone",
         tariffFor: databaseTariffContext(context.database),
+        measurementStorage: { database: context.database, config, timeseries },
       },
     );
   const energySummaries = new EnergySummaryCache(context.database, energyCost, analyticsWorkLimiter);
   const energyProjections = new EnergyProjectionCache(context.database, telemetryReader, energySummaries, analyticsWorkLimiter);
   context.energyOptimizer.setSummaryCache(energySummaries);
-  const withTelemetry = Object.assign(context, { timeseries, heatPumpStates, connectedDevices, telemetryArchive, telemetryRetention, telemetryOrderedRollups, telemetryReader, analyticsWorkLimiter, admitLowPriority, derivedAnalytics, dailyAnalyticsFindings, scheduledDataExports, measurementSnapshotCache, readingSnapshotCache, status, setupDoctor, energyCost, energySummaries, energyProjections });
+  const withTelemetry = Object.assign(context, { timeseries, heatPumpStates, connectedDevices, telemetryArchive, telemetryRetention, telemetryOrderedRollups, telemetryReader, analyticsWorkLimiter, admitLowPriority, adaptiveCollection, derivedAnalytics, dailyAnalyticsFindings, scheduledDataExports, measurementSnapshotCache, readingSnapshotCache, status, setupDoctor, energyCost, energySummaries, energyProjections });
   const invalidateSnapshotCaches = (): void => {
       withTelemetry.measurementSnapshotCache.clear();
       withTelemetry.readingSnapshotCache.clear();

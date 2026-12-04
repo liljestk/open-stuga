@@ -5,6 +5,9 @@ import type {
   MoistureResponseResult,
   ThermalIsolationResult,
 } from "@climate-twin/contracts";
+import type { AppConfig } from "../../config.js";
+
+export type DerivedMeasurementLineage = NonNullable<AppConfig["analyticsMeasurementLineage"]>;
 
 export type DerivedResult =
   | ThermalIsolationResult
@@ -16,6 +19,7 @@ export interface DerivedIdentity {
   kind: DurableDerivedAnalyticsKind;
   houseId: string;
   dataMode: DataMode;
+  measurementLineage: DerivedMeasurementLineage;
   windowDays: number;
   cutoff: string;
   algorithmVersion: string;

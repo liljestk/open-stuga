@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { ApiRequestError } from "../api";
 import { CalendarRange } from "lucide-react";
 import {
   CALENDAR_COMPARISON_UNITS,
@@ -98,6 +99,16 @@ function combinedMode(definition: MeasurementDefinition): "mean" | "sum" {
     : "mean";
 }
 
+function comparisonFailure(error: unknown, t: ReturnType<typeof useI18n>["t"]) {
+  if (error instanceof ApiRequestError && error.code === "ANALYTICS_VERIFIED_STORAGE_UNREADY") {
+    return { blocked: true, message: t("analytics.verifiedStorageUnavailable") };
+  }
+  if (error instanceof ApiRequestError && error.code === "ANALYTICS_DATA_MODE_MISMATCH") {
+    return { blocked: true, message: t("analytics.modeChanged") };
+  }
+  return { blocked: false, message: error instanceof Error ? error.message : error ? t("analytics.comparisonFailed") : null };
+}
+
 export function CalendarPeriodComparison(props: Readonly<CalendarPeriodComparisonProps>) {
   const { locale, t } = useI18n();
   const [open, setOpen] = useState(false);
@@ -191,7 +202,8 @@ export function CalendarPeriodComparison(props: Readonly<CalendarPeriodCompariso
     unit,
   ]);
   const comparison = useCalendarComparisonQuery(request, open);
-  const loaded = comparison.data ?? null;
+  const failure = comparisonFailure(comparison.error, t);
+  const loaded = failure.blocked ? null : comparison.data ?? null;
   const candidates = loaded?.candidates ?? [];
   const candidateKeys = new Set(candidates.map((period) => period.key));
   const defaultPrimary = loaded?.selectedPeriods[0]?.key ?? null;
@@ -206,6 +218,7 @@ export function CalendarPeriodComparison(props: Readonly<CalendarPeriodCompariso
   };
 
   useEffect(() => {
+    if (!loaded) return;
     if ((selection.primary && !candidateKeys.has(selection.primary))
       || (selection.comparison && !candidateKeys.has(selection.comparison))) {
       setSelection({ primary: null, comparison: null });
@@ -248,11 +261,6 @@ export function CalendarPeriodComparison(props: Readonly<CalendarPeriodCompariso
   const hasValues = calendarPeriodSeries(loaded, source)
     .some((series) => series.points.length > 0);
   const loading = open && request !== null && (comparison.isPending || comparison.isFetching);
-  const error = comparison.error instanceof Error
-    ? comparison.error.message
-    : comparison.error
-      ? t("analytics.comparisonFailed")
-      : null;
 
   const updateUnit = (next: CalendarComparisonUnit) => {
     setUnit(next);
@@ -397,7 +405,7 @@ export function CalendarPeriodComparison(props: Readonly<CalendarPeriodCompariso
       >
         {t("analytics.comparisonLoading", { completed: 0, total: 1 })}
       </output>}
-      {error && <p className="inline-error" role="alert">{error}</p>}
+      {failure.message && <p className="inline-error" role="alert">{failure.message}</p>}
       {loaded?.completeness === "partial" && <p
         className="calendar-comparison-warning"
         role="status"

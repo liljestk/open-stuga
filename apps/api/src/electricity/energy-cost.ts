@@ -1,5 +1,5 @@
 import { minimum } from "@climate-twin/analytics-kernel";
-import { HOME_ENERGY_SUMMARY_ALGORITHM_VERSION, type EnergyMeterRole, type HomeEnergyArchiveState, type HomeEnergyConsumptionBasis, type HomeEnergyCost, type HomeEnergyCostQuality, type HomeEnergySummary, type ElectricityCostBreakdown, type ElectricityTariffVersion, withSignal } from "@climate-twin/contracts";
+import { HOME_ENERGY_SUMMARY_ALGORITHM_VERSION, type DataMode, type EnergyMeterRole, type HomeEnergyArchiveState, type HomeEnergyConsumptionBasis, type HomeEnergyCost, type HomeEnergyCostQuality, type HomeEnergySummary, type ElectricityCostBreakdown, type ElectricityTariffVersion, withSignal } from "@climate-twin/contracts";
 import { costBreakdown, proratedMonthlyFeesEur, tariffCost, type TariffCost } from "./tariff-cost.js";
 import {
   HybridTelemetryReader,
@@ -10,6 +10,8 @@ import { AnalyticsCapacityError } from "../analytics/work-limiter.js";
 import type { EnergyCostAggregateRecord } from "../timeseries/types.js";
 import { compareCodeUnits } from "../text-order.js";
 import { LruTtlCache } from "../cache.js";
+import { verifiedMeasurementReadScope, type AnalyticsMeasurementStorage } from "../analytics/query/measurement-lineage.js";
+import { withAnalyticsDataMode } from "../analytics/data-mode.js";
 
 const MEASUREMENT_EDGE_TOLERANCE_MS = 5 * 60_000;
 const MINIMUM_MEASUREMENT_DURATION_COVERAGE = 0.999;
@@ -144,12 +146,27 @@ export interface EnergyCostServiceOptions {
   now?: () => Date;
   meterRole?: (sensorId: string) => EnergyMeterRole;
   tariffFor?: (propertyId: string, houseId: string) => ElectricityTariffContext | null;
+  measurementStorage?: AnalyticsMeasurementStorage;
+}
+
+interface EnergyCostWindow {
+  houseId: string;
+  propertyId: string;
+  from: string;
+  to: string;
+  signal?: AbortSignal;
+}
+
+interface EnergyCostInput extends EnergyCostWindow {
+  sensorId: string;
+  measures?: EnergyMeasures;
 }
 
 export class EnergyCostService {
   private readonly now: () => Date;
   private readonly meterRole: (sensorId: string) => EnergyMeterRole;
   private readonly tariffFor: (propertyId: string, houseId: string) => ElectricityTariffContext | null;
+  private readonly measurementStorage: AnalyticsMeasurementStorage | undefined;
   readonly #coverage = new LruTtlCache<Awaited<ReturnType<HybridTelemetryReader["measurementCoverage"]>>>({
     maxEntries: 64,
     defaultTtlMs: COVERAGE_TTL_MS,
@@ -157,11 +174,12 @@ export class EnergyCostService {
 
   constructor(
     private readonly telemetryReader: HybridTelemetryReader,
-    { now = () => new Date(), meterRole = () => "standalone", tariffFor = () => null }: EnergyCostServiceOptions = {},
+    { now = () => new Date(), meterRole = () => "standalone", tariffFor = () => null, measurementStorage }: EnergyCostServiceOptions = {},
   ) {
     this.now = now;
     this.meterRole = meterRole;
     this.tariffFor = tariffFor;
+    this.measurementStorage = measurementStorage;
   }
 
   #tariff(propertyId: string, houseId: string): ElectricityTariffContext | null {
@@ -172,16 +190,20 @@ export class EnergyCostService {
     }
   }
 
-  async calculate(input: {
-    houseId: string;
-    propertyId: string;
-    sensorId: string;
-    from: string;
-    to: string;
-    signal?: AbortSignal;
-    /** Readings the meter has stored; a basis without its reading is skipped. */
-    measures?: EnergyMeasures;
-  }): Promise<HomeEnergyCost> {
+  async measurementScope(signal?: AbortSignal): Promise<{ dataMode?: DataMode }> {
+    return this.measurementStorage ? verifiedMeasurementReadScope(this.measurementStorage, signal) : {};
+  }
+
+  #requireScope(dataMode?: DataMode): void {
+    if (dataMode !== undefined) this.telemetryReader.requireAnalyticsDataMode(dataMode);
+  }
+
+  async calculate(input: EnergyCostInput): Promise<HomeEnergyCost> {
+    const scope = await this.measurementScope(input.signal);
+    return this.#calculate({ ...input, ...scope });
+  }
+
+  async #calculate(input: EnergyCostInput & { dataMode?: DataMode }): Promise<HomeEnergyCost> {
     // One basis being temporarily unavailable (rollups materializing, load
     // shed, archive gap) must not take down the other: the fallback basis is
     // often already serveable, and attempting it also enqueues its own rollup
@@ -204,15 +226,13 @@ export class EnergyCostService {
     return power.aggregate.totalDurationMs > energy.aggregate.totalDurationMs ? power.cost : energy.cost;
   }
 
-  async summarize(input: {
-    houseId: string;
-    propertyId: string;
-    sensorIds: readonly string[];
-    from: string;
-    to: string;
-    signal?: AbortSignal;
-  }): Promise<HomeEnergySummary> {
-    const coverage = await this.#measurementCoverage(input.sensorIds, input.signal);
+  async summarize(input: EnergyCostWindow & { sensorIds: readonly string[] }, admittedScope?: { dataMode?: DataMode }): Promise<HomeEnergySummary> {
+    const scope = admittedScope ?? await this.measurementScope(input.signal);
+    return this.#summarize(input, scope);
+  }
+
+  async #summarize(input: EnergyCostWindow & { sensorIds: readonly string[] }, scope: { dataMode?: DataMode }): Promise<HomeEnergySummary> {
+    const coverage = await this.#measurementCoverage(input.sensorIds, { ...scope, ...withSignal(input.signal) });
     if (!coverage.complete) {
       throw new IncompleteTelemetryHistoryError(
         coverage.archiveState === "merged" ? "not-ready" : coverage.archiveState,
@@ -246,8 +266,9 @@ export class EnergyCostService {
     const excludedSourceCount = candidates.length - selected.length;
 
     const settled = await mapSettledWithConcurrency(selected, SUMMARY_CONCURRENCY, (sensorId) => (
-      this.calculate({ ...input, sensorId, measures: measuresBySensor.get(sensorId)! })
+      this.#calculate({ ...input, ...scope, sensorId, measures: measuresBySensor.get(sensorId)! })
     ));
+    this.#requireScope(scope.dataMode);
     if (input.signal?.aborted) {
       throw input.signal.reason instanceof Error
         ? input.signal.reason
@@ -350,35 +371,28 @@ export class EnergyCostService {
   }
 
   /** Shared by concurrent summaries; an incomplete archive answer is never kept. */
-  async #measurementCoverage(sensorIds: readonly string[], signal?: AbortSignal) {
+  async #measurementCoverage(sensorIds: readonly string[], scope: { dataMode?: DataMode; signal?: AbortSignal }) {
     const ids = [...new Set(sensorIds)].sort(compareCodeUnits);
+    if (scope.dataMode !== undefined) {
+      return this.telemetryReader.measurementCoverage({ sensorIds: ids, metrics: ["energy", "power"], ...scope });
+    }
     const key = JSON.stringify(ids);
     const coverage = await this.#coverage.getOrLoad(key, (loadSignal) => this.telemetryReader.measurementCoverage({
       sensorIds: ids,
       metrics: ["energy", "power"],
       signal: loadSignal,
-    }), { serveStale: false, ...withSignal(signal) });
+    }), { serveStale: false, ...withSignal(scope.signal) });
     if (!coverage.complete) this.#coverage.invalidate(key);
     return coverage;
   }
 
   private async calculateBasis(
-    input: {
-      houseId: string;
-      propertyId: string;
-      sensorId: string;
-      from: string;
-      to: string;
-      signal?: AbortSignal;
-    },
+    input: EnergyCostInput & { dataMode?: DataMode },
     measurementBasis: HomeEnergyConsumptionBasis,
   ): Promise<BasisCalculation> {
     const query = {
-      sensorId: input.sensorId,
-      propertyId: input.propertyId,
-      from: input.from,
-      to: input.to,
-      ...withSignal(input.signal),
+      sensorId: input.sensorId, propertyId: input.propertyId, from: input.from, to: input.to,
+      ...withAnalyticsDataMode(input.dataMode), ...withSignal(input.signal),
     };
     const aggregate = measurementBasis === "energy_counter"
       ? await this.telemetryReader.energyCostAggregate(query)

@@ -1,4 +1,5 @@
 import type { MeasurementBucket } from "./types.js";
+import { buildArchiveModeProtectionSql } from "./archive-mode-schema.js";
 
 export const TELEMETRY_TABLES = [
   "measurement_samples",
@@ -121,9 +122,30 @@ export const MEASUREMENT_ANALYTICS_BUCKETS = {
 } as const;
 
 export type MeasurementAnalyticsBaseBucket = keyof typeof MEASUREMENT_ANALYTICS_BUCKETS;
+export type MeasurementAnalyticsAggregateScope = "compatibility" | "verified" | "canonical";
+export const CANONICAL_MEASUREMENT_COLLISIONS = "measurement_analytics_collisions";
 
-export function measurementAnalyticsAggregateName(bucket: MeasurementAnalyticsBaseBucket): string {
-  return `measurement_analytics_v2_${MEASUREMENT_ANALYTICS_BUCKETS[bucket].suffix}`;
+export function measurementAnalyticsAggregateName(
+  bucket: MeasurementAnalyticsBaseBucket,
+  scope: MeasurementAnalyticsAggregateScope = "compatibility",
+): string {
+  const prefix = {
+    compatibility: "measurement_analytics_v2",
+    verified: "measurement_analytics_verified_v1",
+    canonical: "measurement_analytics_canonical_v1",
+  }[scope];
+  return `${prefix}_${MEASUREMENT_ANALYTICS_BUCKETS[bucket].suffix}`;
+}
+
+export function archiveGenerationSchemaSql(schema: string): string[] {
+  const generation = qualifiedName(schema, "stugu_archive_generation");
+  return [
+    `CREATE TABLE IF NOT EXISTS ${generation} (
+      id INTEGER PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+      generation UUID NOT NULL DEFAULT gen_random_uuid()
+    )`,
+    `INSERT INTO ${generation} DEFAULT VALUES ON CONFLICT (id) DO NOTHING`,
+  ];
 }
 
 export function buildBaseSchemaSql(schemaName: string): string[] {
@@ -150,6 +172,7 @@ export function buildBaseSchemaSql(schemaName: string): string[] {
       description TEXT NOT NULL,
       applied_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
     )`,
+    ...archiveGenerationSchemaSql(validatedSchema),
     `CREATE TABLE IF NOT EXISTS ${relation("archive_checkpoints")} (
       source_id TEXT NOT NULL CHECK (length(source_id) > 0),
       table_name TEXT NOT NULL CHECK (table_name IN (
@@ -235,6 +258,8 @@ export function buildBaseSchemaSql(schemaName: string): string[] {
     `CREATE INDEX IF NOT EXISTS ${quoteIdentifier("measurement_ordered_rollup_dirty_pending_idx")}
       ON ${relation("measurement_ordered_rollup_dirty")} (updated_at, day_start)
       WHERE current_seq <> clean_seq`,
+    `ALTER TABLE ${relation("measurement_ordered_rollup_dirty")}
+      ADD COLUMN IF NOT EXISTS built_algorithm_version INTEGER NOT NULL DEFAULT 2`,
     `INSERT INTO ${relation("measurement_ordered_rollup_generations")} AS generation
         (sensor_id, metric, day_start, current_seq, synced_seq, updated_at)
       SELECT sensor_id, metric, day_start, max(current_seq), max(current_seq), max(updated_at)
@@ -522,10 +547,44 @@ export function buildBaseSchemaSql(schemaName: string): string[] {
     `INSERT INTO ${relation("schema_migrations")} (version, description)
       VALUES (9, 'Sealed ordered telemetry states for the active day')
       ON CONFLICT (version) DO NOTHING`,
+    ...(["measurement_samples", "legacy_readings", "outdoor_temperature_samples"] as const).map(
+      (table) => `ALTER TABLE ${relation(table)} ADD COLUMN IF NOT EXISTS data_mode TEXT`,
+    ),
+    `INSERT INTO ${relation("schema_migrations")} (version, description)
+      VALUES (10, 'Persist verified mode on archived sensor and outdoor telemetry')
+      ON CONFLICT (version) DO NOTHING`,
+    `ALTER TABLE ${relation("measurement_samples")} ADD COLUMN IF NOT EXISTS recorded_at TIMESTAMPTZ`,
+    `CREATE OR REPLACE FUNCTION ${relation("clear_unproven_measurement_recording")}() RETURNS trigger LANGUAGE plpgsql AS $recording$
+      BEGIN
+        IF NEW.recorded_at IS NOT DISTINCT FROM OLD.recorded_at AND
+          ROW(NEW.sensor_id, NEW.metric, NEW.observed_at, NEW.source, NEW.value, NEW.canonical_unit, NEW.quality)
+          IS DISTINCT FROM
+          ROW(OLD.sensor_id, OLD.metric, OLD.observed_at, OLD.source, OLD.value, OLD.canonical_unit, OLD.quality)
+        THEN NEW.recorded_at := NULL;
+        END IF;
+        RETURN NEW;
+      END;
+      $recording$`,
+    `DO $recording$ BEGIN
+      IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = '${relation("measurement_samples")}'::REGCLASS
+        AND tgname = 'measurement_recording_payload_changes') THEN
+        CREATE TRIGGER measurement_recording_payload_changes
+          BEFORE UPDATE OF sensor_id, metric, observed_at, source, value, canonical_unit, quality
+          ON ${relation("measurement_samples")} FOR EACH ROW
+          EXECUTE FUNCTION ${relation("clear_unproven_measurement_recording")}();
+      END IF;
+      END $recording$`,
+    `INSERT INTO ${relation("schema_migrations")} (version, description)
+      VALUES (11, 'Preserve the originating SQLite recording time for measurement evidence')
+      ON CONFLICT (version) DO NOTHING`,
+    ...buildArchiveModeProtectionSql(relation),
+    `INSERT INTO ${relation("schema_migrations")} (version, description)
+      VALUES (12, 'Protect verified telemetry mode and source on archive writes')
+      ON CONFLICT (version) DO NOTHING`,
   ];
 }
 
-function aggregateProjection(bucketExpression: string, measurementTable: string): string {
+export function aggregateProjection(bucketExpression: string, measurementTable: string): string {
   return `SELECT
       sensor_id,
       metric,
@@ -572,30 +631,44 @@ export function buildFallbackAggregateSql(schemaName: string, bucket: Measuremen
 export function buildMeasurementAnalyticsAggregateSql(
   schemaName: string,
   bucket: MeasurementAnalyticsBaseBucket,
+  scope: MeasurementAnalyticsAggregateScope = "compatibility",
 ): string {
   const schema = validateSchemaName(schemaName);
   const interval = MEASUREMENT_ANALYTICS_BUCKETS[bucket].interval;
-  const aggregate = qualifiedName(schema, measurementAnalyticsAggregateName(bucket));
+  const aggregate = qualifiedName(schema, measurementAnalyticsAggregateName(bucket, scope));
   const measurements = qualifiedName(schema, "measurement_samples");
-  return `CREATE MATERIALIZED VIEW ${aggregate}
+  const canonical = scope === "canonical";
+  const prefix = canonical ? "sample." : "";
+  const modeDimension = scope === "verified" ? "data_mode, " : "";
+  const source = canonical ? `${measurements} sample
+    LEFT JOIN ${qualifiedName(schema, CANONICAL_MEASUREMENT_COLLISIONS)} collision
+      ON collision.observed_at = sample.observed_at AND collision.sensor_id = sample.sensor_id
+      AND collision.metric = sample.metric AND collision.source = sample.source` : measurements;
+  const filter = {
+    compatibility: "",
+    verified: "WHERE data_mode IN ('demo', 'live')",
+    canonical: "WHERE sample.data_mode IS NOT NULL OR collision.sensor_id IS NULL",
+  }[scope];
+  return `CREATE MATERIALIZED VIEW ${scope === "compatibility" ? "" : "IF NOT EXISTS "}${aggregate}
     WITH (timescaledb.continuous, timescaledb.materialized_only = true)
     AS SELECT
-      sensor_id,
-      metric,
-      source,
+      ${modeDimension}${prefix}sensor_id,
+      ${prefix}metric,
+      ${prefix}source,
       quality,
       canonical_unit,
-      time_bucket(INTERVAL '${interval}', observed_at) AS bucket_start,
+      time_bucket(INTERVAL '${interval}', ${prefix}observed_at) AS bucket_start,
       count(*)::BIGINT AS sample_count,
       sum(value)::DOUBLE PRECISION AS sum_value,
       min(value)::DOUBLE PRECISION AS minimum,
       max(value)::DOUBLE PRECISION AS maximum,
-      first(value, observed_at)::DOUBLE PRECISION AS first_value,
-      min(observed_at) AS first_at,
-      last(value, observed_at)::DOUBLE PRECISION AS last_value,
-      max(observed_at) AS last_at
-    FROM ${measurements}
-    GROUP BY sensor_id, metric, source, quality, canonical_unit,
-      time_bucket(INTERVAL '${interval}', observed_at)
+      first(value, ${prefix}observed_at)::DOUBLE PRECISION AS first_value,
+      min(${prefix}observed_at) AS first_at,
+      last(value, ${prefix}observed_at)::DOUBLE PRECISION AS last_value,
+      max(${prefix}observed_at) AS last_at
+    FROM ${source}
+    ${filter}
+    GROUP BY ${modeDimension}${prefix}sensor_id, ${prefix}metric, ${prefix}source, quality, canonical_unit,
+      time_bucket(INTERVAL '${interval}', ${prefix}observed_at)
     WITH NO DATA`;
 }

@@ -20,6 +20,7 @@ import type {
   AnalyticsAggregation,
   AnalyticsQueryResponse,
   AnalyticsResolution,
+  DataMode,
   MeasurementDefinition,
   ScheduledDataExport,
   ScheduledDataExportFrequency,
@@ -31,6 +32,7 @@ import type {
 import type { ClimateDatabase } from "./db.js";
 import type { DataOperationsService } from "./data-operations.js";
 import { executeAnalyticsQuery } from "./analytics/query/execute.js";
+import { analyticsMeasurementReadOptions, type AnalyticsMeasurementStorage } from "./analytics/query/measurement-lineage.js";
 import type { HybridTelemetryReader } from "./timeseries/read-facade.js";
 import type { ExportDestinationService } from "./export-destinations/service.js";
 import type { LocalAuthStore } from "./local-auth.js";
@@ -74,6 +76,7 @@ type ScheduleDestinations = Pick<ExportDestinationService, "selectedFor" | "read
 interface ScheduledDataExportServiceOptions {
   database: ClimateDatabase;
   telemetryReader: HybridTelemetryReader;
+  measurementStorage?: Omit<AnalyticsMeasurementStorage, "database">;
   /** Each schedule follows its owner's choice of destination. */
   destinations: ScheduleDestinations;
   /** Who owns a schedule; an owner who was removed leaves it without one. */
@@ -91,6 +94,7 @@ interface ExportRun {
   timeZone: string;
   runId: string;
   endedAt: Date;
+  dataMode: DataMode;
 }
 
 interface PreparedExport {
@@ -113,6 +117,11 @@ export class ScheduledDataExportError extends HttpError {
     super(status, code, message);
     this.name = "ScheduledDataExportError";
   }
+}
+
+function verifiedExportStorageUnavailable(): ScheduledDataExportError {
+  return new ScheduledDataExportError(503, "SCHEDULED_EXPORT_VERIFIED_STORAGE_UNREADY",
+    "Verified export storage is unavailable. Check the prepared stores and archive connection, then run the export again.");
 }
 
 function stringArray(value: string): string[] {
@@ -349,6 +358,7 @@ export class ScheduledDataExportService {
   readonly #errorLog: FailureLog | null;
   readonly #database: ClimateDatabase;
   readonly #telemetryReader: HybridTelemetryReader;
+  readonly #measurementStorage: AnalyticsMeasurementStorage | null;
   readonly #destinations: ScheduleDestinations;
   readonly #people: Pick<LocalAuthStore, "member">;
   readonly #dataOperations: Pick<DataOperationsService, "audit">;
@@ -361,6 +371,7 @@ export class ScheduledDataExportService {
     this.#errorLog = options.systemErrorLog ?? null;
     this.#database = options.database;
     this.#telemetryReader = options.telemetryReader;
+    this.#measurementStorage = options.measurementStorage ? { ...options.measurementStorage, database: options.database } : null;
     this.#destinations = options.destinations;
     this.#people = options.people;
     this.#dataOperations = options.dataOperations;
@@ -542,7 +553,10 @@ export class ScheduledDataExportService {
           runId, started.toISOString(), started.toISOString(), nextRunAt, started.toISOString(), id,
         );
       if (Number(claimed.changes) !== 1) throw new ScheduledDataExportError(409, "SCHEDULED_EXPORT_RUNNING", "This export is already running");
-      const run: ExportRun = { schedule, ownerUserId: row.owner_user_id, houseName: house.name, timeZone: house.timezone, runId, endedAt: started };
+      const run: ExportRun = {
+        schedule, ownerUserId: row.owner_user_id, houseName: house.name, timeZone: house.timezone,
+        runId, endedAt: started, dataMode: this.#activeDataMode(),
+      };
       await this.#send(destination, run, await this.#prepareCsv(run));
     } catch (error) {
       const message = error instanceof Error ? error.message.slice(0, 2_000) : "Scheduled export failed";
@@ -562,7 +576,28 @@ export class ScheduledDataExportService {
     }
   }
 
-  async #prepareCsv({ schedule, houseName, timeZone, runId, endedAt }: ExportRun): Promise<PreparedExport> {
+  #activeDataMode(): DataMode {
+    return this.#database.isRealDataMode() ? "live" : "demo";
+  }
+
+  #requireExportDataMode(dataMode: DataMode): void {
+    if (dataMode !== this.#activeDataMode()) {
+      throw new ScheduledDataExportError(409, "SCHEDULED_EXPORT_MODE_CHANGED", "The data mode changed during export. Run the export again.");
+    }
+  }
+
+  async #exportReadOptions(dataMode: DataMode) {
+    if (!this.#measurementStorage) return {};
+    try {
+      return await analyticsMeasurementReadOptions(this.#measurementStorage);
+    } catch (error) {
+      this.#requireExportDataMode(dataMode);
+      if (error instanceof HttpError && error.code === "ANALYTICS_VERIFIED_STORAGE_UNREADY") throw verifiedExportStorageUnavailable();
+      throw error;
+    }
+  }
+
+  async #prepareCsv({ schedule, houseName, timeZone, runId, endedAt, dataMode }: ExportRun): Promise<PreparedExport> {
     const sensorsById = new Map(this.#database.listSensors(schedule.houseId).filter((sensor) => sensor.enabled)
       .map((sensor) => [sensor.id, sensor]));
     const sensors = schedule.sensorIds.map((sensorId) => sensorsById.get(sensorId)).filter((sensor) => sensor !== undefined);
@@ -571,10 +606,11 @@ export class ScheduledDataExportService {
     if (definitions.some((definition) => !definition?.enabled)) throw new Error("One or more selected measurements are no longer available");
     const end = endedAt.toISOString();
     const start = new Date(endedAt.getTime() - periodMilliseconds(schedule.period)).toISOString();
+    const readOptions = await this.#exportReadOptions(dataMode);
     const response = await executeAnalyticsQuery({
       request: {
         apiVersion: "1.0",
-        dataMode: this.#database.isRealDataMode() ? "live" : "demo",
+        dataMode,
         scope: { kind: "house", id: schedule.houseId, entityIds: schedule.sensorIds },
         measurementIds: schedule.measurementIds,
         range: { start, end, timezone: timeZone },
@@ -590,26 +626,36 @@ export class ScheduledDataExportService {
       telemetryReader: this.#telemetryReader,
       generatedAt: endedAt.toISOString(),
       sourcePointLimit: MAX_EXPORT_SOURCE_POINTS,
+      ...readOptions,
+    }).catch((error: unknown) => {
+      this.#requireExportDataMode(dataMode);
+      throw error;
     });
+    if (readOptions.lineage === "verified" && response.provenance.some(({ archiveState }) => archiveState === "failed" || archiveState === "not-ready")) {
+      this.#requireExportDataMode(dataMode);
+      throw verifiedExportStorageUnavailable();
+    }
     const csv = scheduledDataExportCsv(response, definitions as MeasurementDefinition[], timeZone);
     if (Buffer.byteLength(csv, "utf8") > MAX_EXPORT_BYTES) {
       throw new Error("The scheduled export exceeds the 64 MiB export limit");
     }
+    const prefix = dataMode === "demo" ? "stugu-demo" : "stugu";
     return {
       csv,
-      outputName: `stugu-${slug(houseName)}-${start.slice(0, 10)}-${end.slice(0, 10)}-${schedule.resolution}-${schedule.aggregation}-${runId.slice(0, 8)}.csv`,
+      outputName: `${prefix}-${slug(houseName)}-${start.slice(0, 10)}-${end.slice(0, 10)}-${schedule.resolution}-${schedule.aggregation}-${runId.slice(0, 8)}.csv`,
       rows: response.quality.sampleCount,
     };
   }
 
   async #send(destination: ExportDestinationKind, run: ExportRun, prepared: PreparedExport): Promise<void> {
+    this.#requireExportDataMode(run.dataMode);
     if (destination === "nas") {
       this.#handOffToNasWorker(run, prepared);
       return;
     }
     const { schedule, runId } = run;
     const provider = await this.#destinations.deliver(run.ownerUserId, {
-      folder: ["data-exports", schedule.id],
+      folder: [run.dataMode === "demo" ? "demo-data-exports" : "data-exports", schedule.id],
       name: prepared.outputName,
       content: prepared.csv,
       retentionCount: schedule.retentionCount,
@@ -626,7 +672,7 @@ export class ScheduledDataExportService {
     }
   }
 
-  #handOffToNasWorker({ schedule, runId, endedAt }: ExportRun, prepared: PreparedExport): void {
+  #handOffToNasWorker({ schedule, runId, endedAt, dataMode }: ExportRun, prepared: PreparedExport): void {
     const { csv, outputName } = prepared;
     const payloadName = `data-export-${runId}.csv`;
     const requestName = `data-export-${runId}.request.json`;
@@ -635,13 +681,13 @@ export class ScheduledDataExportService {
       durableFile(payloadPath, csv);
       const bytes = Buffer.byteLength(csv, "utf8");
       atomicJson(join(this.#operationsDirectory!, requestName), {
-        schema: "stugu-data-export-request/v1",
+        schema: "stugu-data-export-request/v2",
         runId,
         scheduleId: schedule.id,
         requestedAt: endedAt.toISOString(),
         payloadName,
         outputName,
-        relativeDirectory: `data-exports/${schedule.id}`,
+        dataMode,
         bytes,
         sha256: createHash("sha256").update(csv).digest("hex"),
         retentionCount: schedule.retentionCount,

@@ -1,13 +1,12 @@
 import { hourlyUsageFromRows } from "../../../electricity/hourly-usage.js";
 import type { QueryResultRow } from "pg";
-import { MEASUREMENT_ANALYTICS_BUCKETS, MEASUREMENT_BUCKETS, measurementAnalyticsAggregateName, measurementAggregateName, qualifiedName } from "../../schema.js";
-import type { AggregateRefreshQuery, EnergyCostAggregateQuery, EnergyCostAggregateRecord, MeasurementAnalyticsSeriesQuery, PowerCostAggregateQuery } from "../../types.js";
+import type { EnergyCostAggregateQuery, EnergyCostAggregateRecord, MeasurementAnalyticsSeriesQuery, PowerCostAggregateQuery } from "../../types.js";
 import { RollupsMaterializingError } from "../../read-support.js";
-import { EnergyCostAggregateRow, ExtensionRow } from "../support/row-types.js";
-import { abortError, timestamp } from "../support/query-values.js";
+import { EnergyCostAggregateRow } from "../support/row-types.js";
+import { timestamp } from "../support/query-values.js";
 import { registerTimeseriesStoreMethods, timeseriesStoreState, type TimeseriesStoreInternals } from "../core.js";
 import { measurementCostRollupRequirementsSql, measurementCostRollupSql } from "../measurement-cost-rollup-sql.js";
-import { postgresErrorCode } from "./connection.js";
+import { hasModeScopedMeasurementIdentity } from "../measurement-identity.js";
 
 const DAY_MS = 86_400_000;
 
@@ -15,38 +14,6 @@ interface CostRollupRequirementRow extends QueryResultRow {
   day_start: string | Date;
   bucket_seconds: string | number;
   ready: boolean;
-}
-
-async function refreshContinuousAggregate(
-  store: TimeseriesStoreInternals,
-  aggregate: string,
-  query: AggregateRefreshQuery,
-): Promise<void> {
-  for (let attempt = 0; ; attempt += 1) {
-    try {
-      await store.__query(
-        "CALL refresh_continuous_aggregate($1::REGCLASS, $2::TIMESTAMPTZ, $3::TIMESTAMPTZ)",
-        [qualifiedName(store.schema, aggregate), query.from ?? null, query.to ?? null],
-        query,
-      );
-      return;
-    } catch (error) {
-      if (postgresErrorCode(error) !== "55P03" || attempt >= 6) throw error;
-      await new Promise<void>((resolve, reject) => {
-        const finish = (): void => {
-          query.signal?.removeEventListener("abort", cancel);
-          resolve();
-        };
-        const cancel = (): void => {
-          clearTimeout(timer);
-          reject(abortError(query.signal!));
-        };
-        const timer = setTimeout(finish, Math.min(2_000, 100 * 2 ** attempt));
-        timer.unref();
-        query.signal?.addEventListener("abort", cancel, { once: true });
-      });
-    }
-  }
 }
 
 /**
@@ -71,22 +38,23 @@ async function enqueueActiveDayStates(
   );
 }
 
-async function orderedCostAggregate(
+async function prepareCostStates(
   store: TimeseriesStoreInternals,
-  query: EnergyCostAggregateQuery,
-  metric: "energy" | "power",
-): Promise<EnergyCostAggregateRecord> {
+  { query, metric, parameters, modeScoped }: {
+    query: EnergyCostAggregateQuery;
+    metric: "energy" | "power";
+    parameters: (string | boolean)[];
+    modeScoped: boolean;
+  },
+): Promise<boolean> {
   const series = [{
     sensorId: query.sensorId,
     metric,
     aggregation: metric === "energy" ? "delta" as const : "time_weighted_mean" as const,
   }];
-  const parameters = [
-    query.sensorId, query.from, query.to, query.propertyId, Boolean(query.excludeSynthetic),
-  ];
   const requirements = await store.__query<CostRollupRequirementRow>(
-    measurementCostRollupRequirementsSql(store.schema),
-    [...parameters, metric],
+    measurementCostRollupRequirementsSql(store.schema, modeScoped),
+    parameters,
     query,
   );
   const byBucket = new Map<60 | 900 | 3600, string[]>();
@@ -114,14 +82,43 @@ async function orderedCostAggregate(
     );
   }
   await enqueueActiveDayStates(store, series, query);
-  // Do not run the full pricing join just to discover known unfinished work.
-  if (requirements.rows.some((row) => row.ready === false)) throw new RollupsMaterializingError();
-  const result = await store.__query<EnergyCostAggregateRow>(
-    measurementCostRollupSql(store.schema, metric),
-    [...parameters, metric],
+  return requirements.rows.every((row) => row.ready);
+}
+
+async function orderedCostAggregate(
+  store: TimeseriesStoreInternals,
+  query: EnergyCostAggregateQuery,
+  metric: "energy" | "power",
+): Promise<EnergyCostAggregateRecord> {
+  const parameters = [query.sensorId, query.from, query.to, query.propertyId, Boolean(query.excludeSynthetic), metric];
+  const modeScoped = await hasModeScopedMeasurementIdentity(store, query);
+  if (query.dataMode !== undefined) {
+    if (!modeScoped) throw new Error("Verified electricity cost requires prepared archive storage");
+    const result = await store.__query<EnergyCostAggregateRow>(
+      measurementCostRollupSql(store.schema, metric, "verified-raw"), [...parameters, query.dataMode], query,
+    );
+    return { ...costAggregateFromRow(result.rows[0]), dataMode: query.dataMode };
+  }
+  const ready = await prepareCostStates(store, { query, metric, parameters, modeScoped });
+  if (!ready && !modeScoped) throw new RollupsMaterializingError();
+  const source = modeScoped ? (ready ? "canonical-cache" : "canonical-raw") : "legacy-cache";
+  let result = await store.__query<EnergyCostAggregateRow>(
+    measurementCostRollupSql(store.schema, metric, source),
+    parameters,
     query,
   );
-  const row = result.rows[0];
+  // A concurrent write can invalidate the variant after the planning query.
+  if (source === "canonical-cache" && result.rows[0]?.coverage_complete !== true) {
+    result = await store.__query<EnergyCostAggregateRow>(
+      measurementCostRollupSql(store.schema, metric, "canonical-raw"),
+      parameters,
+      query,
+    );
+  }
+  return costAggregateFromRow(result.rows[0]);
+}
+
+function costAggregateFromRow(row: EnergyCostAggregateRow | undefined): EnergyCostAggregateRecord {
   if (!row || row.coverage_complete !== true) {
     throw new RollupsMaterializingError();
   }
@@ -143,13 +140,11 @@ declare module "../core.js" {
   interface TimeseriesStoreInternals {
     energyCostAggregate(query: EnergyCostAggregateQuery): Promise<EnergyCostAggregateRecord>;
     powerCostAggregate(query: PowerCostAggregateQuery): Promise<EnergyCostAggregateRecord>;
-    refreshMeasurementAggregates(query?: AggregateRefreshQuery): Promise<number>;
   }
 
   interface TimeseriesStoreCore {
     energyCostAggregate(query: EnergyCostAggregateQuery): Promise<EnergyCostAggregateRecord>;
     powerCostAggregate(query: PowerCostAggregateQuery): Promise<EnergyCostAggregateRecord>;
-    refreshMeasurementAggregates(query?: AggregateRefreshQuery): Promise<number>;
   }
 }
 
@@ -173,27 +168,5 @@ registerTimeseriesStoreMethods({
         () => orderedCostAggregate(this, query, "power"),
         query.signal,
       );
-    },
-  /** Refreshes mergeable Timescale rollups after a historical import. */
-  async refreshMeasurementAggregates(this: TimeseriesStoreInternals, query: AggregateRefreshQuery = {}): Promise<number> {
-      const extension = await this.__query<ExtensionRow>(`SELECT (
-        SELECT extversion FROM pg_extension WHERE extname = 'timescaledb'
-      ) AS timescale_version`, [], query);
-      if (!extension.rows[0]?.timescale_version) return 0;
-
-      let refreshed = 0;
-      for (const bucket of Object.keys(MEASUREMENT_BUCKETS) as Array<keyof typeof MEASUREMENT_BUCKETS>) {
-        const aggregate = measurementAggregateName(bucket);
-        if (!await this.__isContinuousAggregate(aggregate, query)) continue;
-        await refreshContinuousAggregate(this, aggregate, query);
-        refreshed += 1;
-      }
-      for (const bucket of Object.keys(MEASUREMENT_ANALYTICS_BUCKETS) as Array<keyof typeof MEASUREMENT_ANALYTICS_BUCKETS>) {
-        const aggregate = measurementAnalyticsAggregateName(bucket);
-        if (!await this.__isContinuousAggregate(aggregate, query)) continue;
-        await refreshContinuousAggregate(this, aggregate, query);
-        refreshed += 1;
-      }
-      return refreshed;
     },
 });

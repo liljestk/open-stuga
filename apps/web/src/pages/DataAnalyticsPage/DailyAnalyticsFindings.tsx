@@ -7,7 +7,7 @@ import type {
   MeasurementDefinition,
   UnitSystem,
 } from "@climate-twin/contracts";
-import { api } from "../../api";
+import { api, ApiRequestError } from "../../api";
 import { formatInTimeZone } from "../../dateTime";
 import { useI18n } from "../../i18n";
 import { definitionFor, displayUnit, toDisplayValue } from "../../measurements";
@@ -21,6 +21,14 @@ interface DailyAnalyticsFindingsProps {
   definitions: MeasurementDefinition[];
   units: UnitSystem;
   refreshRevision?: number;
+  dataMode?: "demo" | "real" | "unknown";
+}
+
+function findingsBlockingIssue(reason: unknown): "analytics.modeChanged" | "analytics.verifiedStorageUnavailable" | null {
+  if (!(reason instanceof ApiRequestError)) return null;
+  if (reason.code === "ANALYTICS_DATA_MODE_MISMATCH") return "analytics.modeChanged";
+  if (reason.code === "ANALYTICS_VERIFIED_STORAGE_UNREADY") return "analytics.verifiedStorageUnavailable";
+  return null;
 }
 
 function findingDefinition(finding: AnalyticsFinding, definitions: MeasurementDefinition[]): MeasurementDefinition | null {
@@ -48,9 +56,10 @@ export function DailyAnalyticsFindings(props: Readonly<DailyAnalyticsFindingsPro
   const { locale, t } = useI18n();
   const [response, setResponse] = useState<DailyAnalyticsFindingsResponse | null>(null);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ message: string; reload: boolean } | null>(null);
   const [retryRevision, setRetryRevision] = useState(0);
   const shownHouseId = useRef(props.house.id);
+  const dataMode = props.dataMode === "real" ? "live" : props.dataMode === "demo" ? "demo" : undefined;
 
   useEffect(() => {
     const controller = new AbortController();
@@ -61,15 +70,22 @@ export function DailyAnalyticsFindings(props: Readonly<DailyAnalyticsFindingsPro
     }
     setLoading(true);
     setError(null);
-    void api.analyticsFindings(props.house.id, controller.signal).then((result) => {
+    void api.analyticsFindings(props.house.id, controller.signal, dataMode).then((result) => {
       if (!controller.signal.aborted) setResponse(result);
     }).catch((reason: unknown) => {
-      if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : t("analytics.findingsLoadFailed"));
+      if (controller.signal.aborted) return;
+      const blockingIssue = findingsBlockingIssue(reason);
+      if (blockingIssue) {
+        setResponse(null);
+        setError({ message: t(blockingIssue), reload: blockingIssue === "analytics.modeChanged" });
+      } else {
+        setError({ message: reason instanceof Error ? reason.message : t("analytics.findingsLoadFailed"), reload: false });
+      }
     }).finally(() => {
       if (!controller.signal.aborted) setLoading(false);
     });
     return () => controller.abort();
-  }, [props.house.id, props.refreshRevision, retryRevision, t]);
+  }, [props.house.id, dataMode, props.refreshRevision, retryRevision, t]);
 
   useEffect(() => {
     if (!["pending", "stale-algorithm"].includes(response?.status.state ?? "")) return;
@@ -186,6 +202,10 @@ export function DailyAnalyticsFindings(props: Readonly<DailyAnalyticsFindingsPro
     snapshot.warnings.includes("source-truncated") ? t("analytics.findingsTruncatedWarning") : null,
     snapshot.warnings.includes("scope-limited") ? t("analytics.findingsScopeWarning") : null,
   ].filter((warning): warning is string => warning !== null) : [];
+  const recover = () => {
+    if (error?.reload) window.location.reload();
+    else setRetryRevision((value) => value + 1);
+  };
 
   return <section className="panel daily-findings" aria-labelledby="daily-findings-title">
     <header className="panel-header daily-findings-header">
@@ -197,8 +217,8 @@ export function DailyAnalyticsFindings(props: Readonly<DailyAnalyticsFindingsPro
     </header>
 
     {error && <div className="inline-error daily-findings-error" role="alert">
-      <span><strong>{t("analytics.findingsLoadFailed")}</strong><small>{error}</small></span>
-      <RefreshButton onClick={() => setRetryRevision((value) => value + 1)} busy={loading} />
+      <span><strong>{t("analytics.findingsLoadFailed")}</strong><small>{error.message}</small></span>
+      <RefreshButton onClick={recover} busy={loading} label={t(error.reload ? "route.reload" : "common.refresh")} />
     </div>}
     {!error && loading && !response && <output className="daily-findings-state" aria-live="polite"><span className="spinner" aria-hidden="true" />{t("analytics.findingsLoading")}</output>}
     {!error && response?.status.state === "pending" && !snapshot && <div className="daily-findings-state" role="status" aria-live="polite" aria-atomic="true">

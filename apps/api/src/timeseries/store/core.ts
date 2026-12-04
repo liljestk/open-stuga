@@ -26,6 +26,7 @@ export interface TimeseriesStoreState {
   closed: boolean;
   lastPoolError: Error | null;
   initializePromise: Promise<TelemetrySchemaInitResult> | null;
+  modeScopedMeasurementIdentity: boolean | undefined;
   orderedMetrics: Set<string>;
   /** Continuous aggregates seen in the catalog; they are never dropped. */
   readableAggregates: Set<string>;
@@ -54,6 +55,7 @@ export function createTimeseriesStoreState(): TimeseriesStoreState {
     closed: false,
     lastPoolError: null,
     initializePromise: null,
+    modeScopedMeasurementIdentity: undefined,
     orderedMetrics: new Set(),
     readableAggregates: new Set(),
     coldStorageAfterDays: null,

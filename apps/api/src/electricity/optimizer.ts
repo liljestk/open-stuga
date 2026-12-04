@@ -12,6 +12,7 @@ import { databaseTariffContext } from "./tariff-context.js";
 import { HybridTelemetryReader } from "../timeseries/read-facade.js";
 import { OPTIMIZER_POWER_HOLD_MS } from "./optimizer-power.js";
 import { FLEXIBLE_PROFILE_DAYS, measureFlexibleLoads } from "./flexible-loads.js";
+import { requireScopedAnalyticsDataMode } from "../analytics/data-mode.js";
 
 const POWER_SAMPLE_LIMIT = 200_000;
 
@@ -88,6 +89,7 @@ export class EnergyOptimizer {
   ): Promise<EnergyOptimizationReport> {
     const property = this.database.getProperty(propertyId);
     if (!property) throw new Error("Property not found");
+    const scope = await this.summaryCache?.measurementScope(signal) ?? {};
     const hours = Math.max(1, Math.min(12, Math.round(windowHours)));
     // A week of prices values each device's measured runs; the report's own price coverage still starts a day back.
     const priceFrom = new Date(now.getTime() - FLEXIBLE_PROFILE_DAYS * 24 * 3_600_000).toISOString();
@@ -116,6 +118,7 @@ export class EnergyOptimizer {
           ...withSignal(signal),
         }).then((result) => result.records),
         reader.measurementCoverage({ sensorIds: sensors.map(sensor => sensor.id), metrics: ["power"],
+          ...scope,
           ...withSignal(signal),
         }).then(coverage => reader.optimizerPowerProfile(sensors, {
           // Empty climate-only sensors otherwise turn an indexed single-meter
@@ -126,6 +129,7 @@ export class EnergyOptimizer {
           from: new Date(Date.parse(from) - OPTIMIZER_POWER_HOLD_MS).toISOString(),
           to: now.toISOString(),
           limit: POWER_SAMPLE_LIMIT,
+          ...scope,
           ...withSignal(signal),
         }, from)),
         Promise.allSettled(houses.map((house) => {
@@ -156,6 +160,7 @@ export class EnergyOptimizer {
       sensors,
       prices: pricesWithHistory,
       now: now.getTime(),
+      ...scope,
       ...withSignal(signal),
     });
     const futurePrices = prices.filter((price) => Number.isFinite(price.effectivePriceCentsPerKwh)
@@ -207,6 +212,7 @@ export class EnergyOptimizer {
       insights.push({ id: "energy-meter-missing", severity: "info", title: "Add a cumulative energy meter for cost estimates",
         explanation: "Power readings show current load, but a cumulative kWh series is needed for reliable daily consumption and savings estimates.", estimatedSavingsEur: null });
     }
+    requireScopedAnalyticsDataMode(this.database, scope.dataMode);
     return {
       propertyId,
       generatedAt: now.toISOString(),

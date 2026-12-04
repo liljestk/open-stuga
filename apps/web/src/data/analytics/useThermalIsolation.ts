@@ -5,6 +5,7 @@ import type {
 } from "@climate-twin/contracts";
 import { api } from "../../api";
 import { derivedPollDelayMs, useRecalculationFollow } from "./derivedPolling";
+import { measurementScopeErrorCopy } from "./measurementScopeError";
 
 export interface ThermalIsolationOptions {
   windowDays: 1 | 7 | 14;
@@ -60,15 +61,18 @@ export function useThermalIsolation(houseId: string, dataMode: "live" | "demo") 
       setResult(next.result);
       return next.result;
     } catch (caught) {
-      if (!nextController.signal.aborted) {
-        const details = caught && typeof caught === "object"
-          ? caught as { code?: unknown; status?: unknown; message?: unknown }
-          : null;
-        setError(true);
-        setErrorCode(typeof details?.code === "string" ? details.code : null);
-        setErrorStatus(typeof details?.status === "number" ? details.status : null);
-        setErrorDetail(typeof details?.message === "string" ? details.message : null);
+      if (nextController.signal.aborted) return null;
+      const details = caught && typeof caught === "object"
+        ? caught as { code?: unknown; status?: unknown; message?: unknown }
+        : null;
+      if (measurementScopeErrorCopy(details?.code)) {
+        setResult(null);
+        setStatus(null);
       }
+      setError(true);
+      setErrorCode(typeof details?.code === "string" ? details.code : null);
+      setErrorStatus(typeof details?.status === "number" ? details.status : null);
+      setErrorDetail(typeof details?.message === "string" ? details.message : null);
       return null;
     } finally {
       if (!nextController.signal.aborted) setLoading(false);
