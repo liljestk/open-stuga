@@ -121,7 +121,11 @@ describe("HomePerformancePanel", () => {
         state: "unavailable", evaluatedActions: 0, improvedActions: 0, improvementPercent: null,
         linkedEvaluatedActions: 0, completedWithoutMeasurement: 0, recurringObservations: 0,
       },
-      sensorHealth: { state: "ready", monitoredSensors: 1, healthySensors: 1, coveragePercent: 100, issues: [] },
+      sensorHealth: { state: "limited", monitoredSensors: 2, healthySensors: 0, coveragePercent: 70, issues: [
+        { code: "low-coverage", sensorId: "reading", sensorName: "Reading room", metric: "temperature", value: 42, unit: "%" },
+        { code: "flatline", sensorId: "reading", sensorName: "Reading room", metric: "humidity", value: 0, unit: "%" },
+        { code: "changed-baseline", sensorId: "entry", sensorName: "Entry", metric: "temperature", value: 3, unit: "°C" },
+      ] },
       limitations: [],
       provenance: { truthClass: "derived", algorithmVersion: "home-performance-v4.0.0", sourceIds: [], archiveStates: [] },
     };
@@ -144,6 +148,9 @@ describe("HomePerformancePanel", () => {
     expect(screen.getByText(/Base load 6 kWh a day plus 0\.08 kWh per heating degree-hour below 17 °C \(90% interval 0\.07–0\.09\)/)).not.toBeNull();
     expect(screen.getByText(/The heating slope changed 12% between the two halves of the period \(90% interval -3% to 27%\)/)).not.toBeNull();
     expect(screen.getByText(/Left out of comfort exposure: Sauna\./)).not.toBeNull();
+    expect(screen.getAllByText(/Reading room: Temperature has 42% recorded coverage/i).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/Reading room's Humidity series changed unusually little/i).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/Entry's Temperature relationship to peer sensors changed/i).length).toBeGreaterThan(0);
   });
 
   it("keeps the local Recalculate button as the explicit compute action", () => {
