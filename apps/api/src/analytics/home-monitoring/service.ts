@@ -17,6 +17,7 @@ import type {
 import { HOME_MONITORING_ALGORITHM_VERSION, withSignal } from "@climate-twin/contracts";
 import type { ClimateDatabase } from "../../db.js";
 import type { HybridTelemetryReader } from "../../timeseries/read-facade.js";
+import { mapWithConcurrency } from "../../timeseries/read-support.js";
 import { deriveHomeMonitoringDraft, type HomeMonitoringDraftBlocker } from "./derive.js";
 import { deriveHomePulse } from "./insights.js";
 import { coverageFreshnessForSample, HOME_INSIGHT_THRESHOLDS, type DerivedInsight, type LatestMeasurements, type MeasurementHistory, HOME_INSIGHT_ADVISORY } from "./model.js";
@@ -36,6 +37,7 @@ export interface HomeMonitoringServiceContext {
   integrationStatus(houseId: string): IntegrationStatus;
   latestWeather(houseId: string): HouseWeather | null;
   dataMode: DataMode;
+  lineage?: "verified";
   evaluatedAt: string;
   measurementHistory?: MeasurementHistory;
   warnings?: readonly DerivedAnalyticsWarning[];
@@ -85,6 +87,7 @@ export async function loadHomeMonitoringHistory(input: {
   telemetryReader: HybridTelemetryReader;
   scope: HomeMonitoringScope;
   evaluatedAt: string;
+  dataMode?: DataMode;
   signal?: AbortSignal;
 }): Promise<MeasurementHistory> {
   const sensors = input.scope.sensors.filter(ambientSensor);
@@ -92,6 +95,20 @@ export async function loadHomeMonitoringHistory(input: {
   const from = new Date(
     Date.parse(input.evaluatedAt) - HOME_INSIGHT_THRESHOLDS.trendWindowMinutes * 60_000,
   ).toISOString();
+  const { dataMode, signal } = input;
+  if (dataMode !== undefined) {
+    const reads = await mapWithConcurrency(sensors, 4, (sensor) => input.telemetryReader.thermalMeasurementHistory({
+      sensorId: sensor.id,
+      metrics: HISTORY_METRICS,
+      from,
+      to: input.evaluatedAt,
+      bucketMinutes: HISTORY_BUCKET_MINUTES,
+      limitPerMetric: HISTORY_LIMIT_PER_METRIC,
+      dataMode,
+      ...withSignal(signal),
+    }));
+    return historyFromSamples(reads.flatMap((read) => read.records));
+  }
   const rollup = await input.telemetryReader.measurementAnalyticsRollup({
     series: sensors.flatMap((sensor) => HISTORY_METRICS.map((metric) => ({
       sensorId: sensor.id,
@@ -158,13 +175,13 @@ function evidence(
   const alerts = (sharedAlerts?.alerts ?? context.database.listAlertEvents(2_000, true))
     .filter((alert) => sensorIds.has(alert.sensorId));
   const weather = context.latestWeather(scope.house.id);
+  const samples = context.lineage === "verified"
+    ? context.database.latestMeasurementSamples(scope.house.id, { dataMode: context.dataMode, to: context.evaluatedAt })
+    : context.latestMeasurements(scope.house.id);
   return {
     house: scope.house,
     sensors,
-    latestMeasurements: latestMap(
-      context.latestMeasurements(scope.house.id)
-        .filter((sample) => sensorIds.has(sample.sensorId)),
-    ),
+    latestMeasurements: latestMap(samples.filter((sample) => sensorIds.has(sample.sensorId))),
     ...(includeHistory ? { measurementHistory: context.measurementHistory ?? {} } : {}),
     alerts,
     alertRules: rules,

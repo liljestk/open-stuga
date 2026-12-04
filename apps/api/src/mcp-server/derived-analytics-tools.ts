@@ -6,7 +6,7 @@ import { configuredHeatPumpConnectionIds } from "../analytics/heat-pump-evidence
 import type { McpRuntime } from "./runtime.js";
 import { compareCalendarPeriods } from "../analytics/calendar-comparison/service.js";
 import { analyticsMeasurementReadOptions } from "../analytics/query/measurement-lineage.js";
-import { requireAnalyticsDataMode } from "../analytics/data-mode.js";
+import { requireAnalyticsDataMode, withAnalyticsDataMode } from "../analytics/data-mode.js";
 import { getHomePerformance } from "../analytics/home-performance/service.js";
 import { getHomeMonitoringCollection, getHomeMonitoringDetail, loadHomeMonitoringHistory } from "../analytics/home-monitoring/service.js";
 import { objectArguments, optionalToolString, requiredToolString } from "./arguments.js";
@@ -102,10 +102,13 @@ export async function homePerformance(runtime: McpRuntime, args: Record<string, 
   }), signal);
 }
 
-export async function homeMonitoring(runtime: McpRuntime, args: Record<string, unknown>) {
+export async function homeMonitoring(runtime: McpRuntime, args: Record<string, unknown>, signal?: AbortSignal) {
   const { database, telemetryReader } = runtime;
   const evaluatedAt = new Date().toISOString();
-  const context = monitoringContext(runtime, evaluatedAt);
+  const base = monitoringContext(runtime, evaluatedAt);
+  const readOptions = await analyticsMeasurementReadOptions(runtime, signal);
+  requireAnalyticsDataMode(database, base.dataMode);
+  const context = { ...base, ...readOptions };
   const houseId = optionalToolString(args, "houseId");
   if (houseId) {
     const house = requireMcpHouse(database, houseId);
@@ -113,12 +116,15 @@ export async function homeMonitoring(runtime: McpRuntime, args: Record<string, u
       house,
       sensors: database.listSensors(house.id).filter((sensor) => sensor.enabled),
     };
-    const measurementHistory = await loadHomeMonitoringHistory({
+    const measurementHistory = await runtime.analyticsWorkLimiter.run("home-monitoring-history", () => loadHomeMonitoringHistory({
       database,
       telemetryReader,
       scope,
       evaluatedAt,
-    });
+      ...withAnalyticsDataMode(context.lineage === "verified" ? context.dataMode : undefined),
+      ...withSignal(signal),
+    }), signal);
+    requireAnalyticsDataMode(database, context.dataMode);
     return getHomeMonitoringDetail({ ...context, measurementHistory }, scope);
   }
   return getHomeMonitoringCollection(

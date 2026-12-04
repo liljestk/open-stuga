@@ -23,6 +23,8 @@ interface VerifiedMeasurementAnchor {
   to: string;
 }
 
+type VerifiedLatestMeasurements = Pick<VerifiedMeasurementAnchor, "dataMode" | "to">;
+
 declare module "../core.js" {
   interface DatabaseInternals {
     insertMeasurementSample(sample: MeasurementSample, options: MeasurementInsertOptions): boolean;
@@ -30,7 +32,7 @@ declare module "../core.js" {
             deduplicateAcrossSources?: boolean;
             enqueueAlertEvaluation?: boolean;
         }): MeasurementSample[];
-    latestMeasurementSamples(houseId?: string): MeasurementSample[];
+    latestMeasurementSamples(houseId?: string, scope?: VerifiedLatestMeasurements): MeasurementSample[];
     getLatestMeasurementSample(sensorId: string, metric: string, scope?: VerifiedMeasurementAnchor): MeasurementSample | null;
     measurementSampleAtOrBefore(sensorId: string, metric: string, source: SensorDataGapSource, timestamp: string): MeasurementSample | null;
     measurementHistory(sensorId: string, metric: string, from: string, to: string, limit?: number,
@@ -66,7 +68,7 @@ declare module "../core.js" {
             deduplicateAcrossSources?: boolean;
             enqueueAlertEvaluation?: boolean;
         }): MeasurementSample[];
-    latestMeasurementSamples(houseId?: string): MeasurementSample[];
+    latestMeasurementSamples(houseId?: string, scope?: VerifiedLatestMeasurements): MeasurementSample[];
     getLatestMeasurementSample(sensorId: string, metric: string, scope?: VerifiedMeasurementAnchor): MeasurementSample | null;
     measurementSampleAtOrBefore(sensorId: string, metric: string, source: SensorDataGapSource, timestamp: string): MeasurementSample | null;
     measurementHistory(sensorId: string, metric: string, from: string, to: string, limit?: number,
@@ -156,20 +158,21 @@ registerDatabaseMethods({
         return inserted;
       });
     },
-  latestMeasurementSamples(houseId?: string): MeasurementSample[] {
+  latestMeasurementSamples(houseId?: string, scope?: VerifiedLatestMeasurements): MeasurementSample[] {
       const where = houseId ? "WHERE s.house_id = ? AND house.deleted_at IS NULL" : "WHERE house.deleted_at IS NULL";
+      const verifiedFilter = scope ? "AND latest.data_mode = ? AND latest.timestamp <= ?" : "";
       const rows = this.db.prepare(`SELECT ms.sensor_id, ms.metric, ms.value, ms.canonical_unit,
           ms.timestamp, ms.source, ms.quality
         FROM sensors s JOIN houses AS house ON house.id = s.house_id
         CROSS JOIN measurement_definitions definition
         JOIN measurement_samples ms ON ms.id = (
-          SELECT latest.id FROM ${sqliteMeasurementReadSource(this.db)} latest
-          WHERE latest.sensor_id = s.id AND latest.metric = definition.id
+          SELECT latest.id FROM ${sqliteMeasurementReadSource(this.db, scope?.dataMode)} latest
+          WHERE latest.sensor_id = s.id AND latest.metric = definition.id ${verifiedFilter}
           ORDER BY latest.timestamp DESC, latest.id DESC LIMIT 1
         )
         ${where}
         ORDER BY ms.sensor_id, ms.metric`)
-        .all(...(houseId ? [houseId] : [])) as unknown as MeasurementSampleRow[];
+        .all(...(scope ? [scope.dataMode, scope.to] : []), ...(houseId ? [houseId] : [])) as unknown as MeasurementSampleRow[];
       return rows.map(measurementSampleFromRow);
     },
   getLatestMeasurementSample(sensorId: string, metric: string, scope?: VerifiedMeasurementAnchor): MeasurementSample | null {

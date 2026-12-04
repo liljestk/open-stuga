@@ -79,7 +79,7 @@ function seedReadableHome(database: ClimateDatabase, now: number): void {
 }
 
 describe("in-process MCP host", () => {
-  it("checks storage and excludes unclassified indoor calibration evidence for verified thermal tools", async () => {
+  it("checks storage and excludes unclassified indoor evidence for verified thermal and monitoring tools", async () => {
     const from = "2026-07-14T08:00:00.000Z";
     const to = "2026-07-14T09:00:00.000Z";
     const houseId = "house-main";
@@ -111,6 +111,8 @@ describe("in-process MCP host", () => {
       { name: "run_thermal_simulation", arguments: { houseId, from, to, sensorId } },
       { name: "get_house_thermal_isolation", arguments: { houseId, from, to } },
       { name: "get_home_moisture_response", arguments: { houseId, from, to } },
+      { name: "get_home_monitoring", arguments: { houseId } },
+      { name: "get_home_monitoring", arguments: {} },
     ];
     try {
       for (const request of requests) {
@@ -122,12 +124,18 @@ describe("in-process MCP host", () => {
       } finally {
         preparation.close();
       }
-      const [simulation, isolation, moisture] = await Promise.all(requests.map((request) => client.callTool(request)));
+      const [simulation, isolation, moisture, monitoring, collection] = await Promise.all(requests.map((request) => client.callTool(request)));
       expect(simulation!.structuredContent).toMatchObject({
         result: { calibration: { quality: { indoorSamples: 1, indoorRangeC: 0 } } },
       });
       expect(isolation!.structuredContent).toMatchObject({ result: { entries: expect.any(Array) } });
       expect(moisture!.structuredContent).toMatchObject({ result: { entries: expect.any(Array) } });
+      for (const response of [monitoring, collection]) {
+        expect(response!.structuredContent).toMatchObject({ result: {
+          dataMode: "live",
+          evidenceSources: expect.arrayContaining([expect.objectContaining({ sensorId, metric: "temperature", observedAt: from })]),
+        } });
+      }
     } finally {
       await client.close();
       await host.close();

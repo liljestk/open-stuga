@@ -37,6 +37,7 @@ interface HomePulsePanelProps {
   dataMode?: "demo" | "real" | "unknown";
   monitoring?: HomeMonitoringDetailResponse;
   monitoringRequestState?: MonitoringRequestState;
+  monitoringRecovery?: { message: TranslationKey; action: TranslationKey; run: () => void };
   onOpenTarget: (floorId: string, sensorId: string) => void;
   onOpenSetup?: () => void;
   onAcknowledge?: (alertId: string) => Promise<void>;
@@ -248,6 +249,24 @@ function InsightCard({ insight, onOpen, onHide, onAcknowledge, summaryRef, allow
   );
 }
 
+function HomePulseEmptyState({ status, successful, recovery }: Readonly<{
+  status: HomePulseStatus;
+  successful: boolean;
+  recovery: HomePulsePanelProps["monitoringRecovery"];
+}>) {
+  const { t } = useI18n();
+  if (recovery) return <div role="alert">
+    <p>{t(recovery.message)}</p>
+    <button type="button" className="secondary-button home-pulse-remediation" onClick={recovery.run}>{t(recovery.action)}</button>
+  </div>;
+  if (successful && status === "steady") return <div className="pulse-calm">
+    <CheckCircle2 size={18} aria-hidden="true" /><span><strong>{t("decision.pulseCalmTitle")}</strong></span>
+  </div>;
+  return <p className="home-pulse-explanation" data-pulse-empty-state={status} role="status">
+    <PulseIcon status={status} /> <span>{t(`decision.pulse.${status}.body`)}</span>
+  </p>;
+}
+
 export function HomePulsePanel(props: HomePulsePanelProps) {
   const { locale, t } = useI18n();
   const monitoring = props.monitoring;
@@ -362,8 +381,8 @@ export function HomePulsePanel(props: HomePulsePanelProps) {
       {visibleInsights.length ? <ul className="pulse-glance-list">{visibleInsights.slice(0, 1).map((insight) => {
         const display = displayHomeInsight(insight, locale, t);
         return <li key={insight.id} className={insight.severity}><span>{t(`decision.severity.${insight.severity}`)}</span><strong>{display.title}</strong></li>;
-      })}</ul> : pulse.insights.length === 0 ? monitoringSuccessful && pulse.status === "steady" ? <div className="pulse-calm"><CheckCircle2 size={18} aria-hidden="true" /><span><strong>{t("decision.pulseCalmTitle")}</strong></span></div> : <p className="home-pulse-explanation" data-pulse-empty-state={pulse.status} role="status"><PulseIcon status={pulse.status} /> <span>{t(`decision.pulse.${pulse.status}.body`)}</span></p> : null}
-      {showRemediation && props.onOpenSetup && <button type="button" className="secondary-button home-pulse-remediation" data-remediation={props.setupDestination ?? "sensors"} onClick={props.onOpenSetup}>{remediationLabel}<ArrowRight size={15} aria-hidden="true" /></button>}
+      })}</ul> : pulse.insights.length === 0 ? <HomePulseEmptyState status={pulse.status} successful={monitoringSuccessful} recovery={props.monitoringRecovery} /> : null}
+      {!props.monitoringRecovery && showRemediation && props.onOpenSetup && <button type="button" className="secondary-button home-pulse-remediation" data-remediation={props.setupDestination ?? "sensors"} onClick={props.onOpenSetup}>{remediationLabel}<ArrowRight size={15} aria-hidden="true" /></button>}
       <details className="home-pulse-more">
         <summary><span>{t("home.moreInformation")}</span>{visibleInsights.length > 0 && <small>{visibleInsights.length}</small>}<ChevronDown size={15} aria-hidden="true" /></summary>
         <div className="home-pulse-more-content">
@@ -409,24 +428,31 @@ export function HomePulsePanel(props: HomePulsePanelProps) {
   );
 }
 
+function monitoringRequestState(enabled: boolean, query: ReturnType<typeof useHomeMonitoringQuery>): MonitoringRequestState {
+  if (!enabled) return "unknown";
+  if (query.isPending) return "pending";
+  if (query.isError) return "error";
+  return query.data ? "ready" : "unknown";
+}
+
 export function HomePulsePanelData(props: HomePulsePanelProps) {
+  const enabled = props.dataMode !== "unknown";
   const mode = props.dataMode === "real" ? "live" as const : "demo" as const;
   const monitoringQuery = useHomeMonitoringQuery(
     props.house.id,
     mode,
-    props.dataMode !== "unknown",
+    enabled,
   );
+  const scopeError = monitoringQuery.scopeError;
+  const reload = scopeError === "analytics.modeChanged";
   return <HomePulsePanel
     {...props}
     {...(monitoringQuery.data ? { monitoring: monitoringQuery.data } : {})}
-    monitoringRequestState={props.dataMode === "unknown"
-      ? "unknown"
-      : monitoringQuery.isPending
-        ? "pending"
-        : monitoringQuery.isError
-          ? "error"
-          : monitoringQuery.data
-            ? "ready"
-            : "unknown"}
+    {...(scopeError ? { monitoringRecovery: {
+      message: scopeError,
+      action: reload ? "route.reload" : "common.retry",
+      run: reload ? () => window.location.reload() : () => { void monitoringQuery.refetch(); },
+    } } : {})}
+    monitoringRequestState={monitoringRequestState(enabled, monitoringQuery)}
   />;
 }
