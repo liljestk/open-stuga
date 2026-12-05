@@ -264,6 +264,37 @@ describe("measurement API client", () => {
   });
 });
 
+describe("Stuguby publication catalog API client", () => {
+  it("requests and validates the catalog for the selected Home and Stuguby", async () => {
+    const fetchMock = vi.mocked(fetch);
+    fetchMock.mockReset();
+    const catalog = {
+      house: { localHouseId: "home/lake", publicationId: "published-home", name: "Lake Home" },
+      sensors: [{ localSensorId: "living-temperature", sensorPublicationId: "published-sensor",
+        name: "Living room", metricIds: ["temperature"] }],
+    };
+    fetchMock.mockResolvedValueOnce(Response.json(catalog))
+      .mockResolvedValueOnce(Response.json({ house: catalog.house, sensors: null }));
+
+    await expect(api.stugubyPublications("stuguby/shared", "home/lake")).resolves.toEqual(catalog);
+    expect(fetchMock).toHaveBeenNthCalledWith(1,
+      "/api/v1/stugbys/stuguby%2Fshared/publications/home%2Flake",
+      expect.objectContaining({ credentials: "include" }));
+    await expect(api.stugubyPublications("stuguby/shared", "home/lake")).rejects.toThrow();
+  });
+
+  it("encodes the Stuguby and limit when reading shared telemetry", async () => {
+    const fetchMock = vi.mocked(fetch);
+    fetchMock.mockReset();
+    fetchMock.mockResolvedValueOnce(Response.json({ samples: [] }));
+
+    await expect(api.stugubyTelemetry("stuguby/shared", 12)).resolves.toEqual({ samples: [] });
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/v1/stugbys/stuguby%2Fshared/telemetry?limit=12",
+      expect.objectContaining({ credentials: "include" }));
+  });
+});
+
 describe("equipment tracking API client", () => {
   it("uses endpoint enrollment, equipment binding, and live-map endpoints", async () => {
     const endpoint = {
