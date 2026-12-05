@@ -53,6 +53,7 @@ export interface HomePerformanceServiceInput {
   telemetryReader: HybridTelemetryReader;
   heatPumpConnectionIds: readonly string[];
   evaluatedAt: string;
+  lineage?: "compatibility" | "verified";
   signal?: AbortSignal;
 }
 
@@ -177,6 +178,7 @@ async function analyticsEvidence(input: {
       definitions: input.definitions,
       telemetryReader: input.service.telemetryReader,
       generatedAt: input.service.evaluatedAt,
+      ...(input.service.lineage === "verified" ? { lineage: "verified" as const } : {}),
       ...withSignal(input.service.signal),
     }));
   }
@@ -229,6 +231,8 @@ export async function getHomePerformance(
   input: HomePerformanceServiceInput,
 ): Promise<HomePerformanceResponse> {
   input.signal?.throwIfAborted();
+  const scope = input.lineage === "verified" ? { dataMode: input.dataMode } : {};
+  if (scope.dataMode) input.telemetryReader.requireAnalyticsDataMode(scope.dataMode);
   const sensors = [...input.sensors]
     .filter((sensor) => sensor.enabled && !sensor.tags.includes(HEAT_PUMP_SENSOR_TAG))
     .sort((left, right) => left.id.localeCompare(right.id));
@@ -301,6 +305,7 @@ export async function getHomePerformance(
           from,
           to,
           limit: OUTDOOR_LIMIT,
+          ...scope,
           ...withSignal(input.signal),
         })
       : Promise.resolve(null), input.signal),
@@ -397,6 +402,7 @@ export async function getHomePerformance(
     parameters: input.database.listParameters(input.house.id),
   });
   input.signal?.throwIfAborted();
+  if (scope.dataMode) input.telemetryReader.requireAnalyticsDataMode(scope.dataMode);
   const limitations = result.limitations.filter((item): item is HomePerformanceLimitation => (
     item !== "sensor-scope-limited" && item !== "evidence-scope-limited"
   ));

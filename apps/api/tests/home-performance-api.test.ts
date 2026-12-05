@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import request from "supertest";
 import { createApi, type ApiRuntime } from "../src/app.js";
 import type { AppConfig } from "../src/config.js";
+import { outdoorLocationKey } from "../src/db.js";
+import { prepareMeasurementModeIdentity } from "../src/db/migrations/measurement-mode-identity.js";
 
 const config: AppConfig = {
   port: 0,
@@ -26,6 +28,63 @@ const config: AppConfig = {
   corsOrigin: null,
   localAuthTestBypass: true,
 };
+
+it("publishes Home Performance from verified climate, energy and outdoor evidence", async () => {
+  const runtime = createApi({ config: { ...config, analyticsMeasurementLineage: "verified" }, startBackground: false });
+  try {
+    const { database } = runtime;
+    database.activateRealDataMode();
+    const houseId = "house-main";
+    const location = { latitude: 60.25, longitude: 24.75 };
+    const locationKey = outdoorLocationKey(location);
+    database.updateHouse(houseId, { location, timezone: "UTC" });
+    const path = `/api/v2/analytics/home-performance?houseId=${houseId}&dataMode=live`;
+    for (const method of ["get", "post"] as const) {
+      expect((await request(runtime.app)[method](path).expect(503)).body.error.code)
+        .toBe("ANALYTICS_VERIFIED_STORAGE_UNREADY");
+    }
+    prepareMeasurementModeIdentity(database.db);
+    const sensor = database.listSensors(houseId).find((candidate) => candidate.enabled)!;
+    const start = Date.parse(new Date().toISOString().slice(0, 10)) - 3 * 86_400_000;
+    const unclassified = database.db.prepare(`INSERT INTO measurement_samples
+      (sensor_id,metric,timestamp,source,quality,value,canonical_unit) VALUES (?,?,?,'api','good',?,?)`);
+    const oldOutdoor = database.db.prepare(`INSERT INTO outdoor_temperature_samples
+      (house_id,location_key,timestamp,source,temperature_c,fetched_at) VALUES (?,?,?,'api',-20,?)`);
+    for (let index = 0; index <= 120; index++) {
+      const timestamp = new Date(start + index * 900_000).toISOString();
+      const later = new Date(Date.parse(timestamp) + 60_000).toISOString();
+      const common = { sensorId: sensor.id, timestamp, source: "api", quality: "good" } as const;
+      database.insertMeasurementSamples([
+        { ...common, metric: "temperature", value: 21, canonicalUnit: "°C" },
+        { ...common, metric: "power", value: 1_000, canonicalUnit: "W" },
+      ]);
+      unclassified.run(sensor.id, "temperature", later, 40, "°C");
+      unclassified.run(sensor.id, "power", later, 8_000, "W");
+      if (index % 4 === 0) {
+        database.upsertOutdoorTemperatureSample({
+          houseId, locationKey, timestamp, temperatureC: 7, fetchedAt: timestamp,
+          source: "api", stationId: null, stationName: null,
+        });
+        oldOutdoor.run(houseId, locationKey, later, later);
+      }
+    }
+    const queue = await request(runtime.app).post(path).expect(202);
+    expect(queue.body.result).toBeNull();
+    expect(await runtime.derivedAnalytics.drainOnce()).toBe(true);
+    const { body } = await request(runtime.app).get(path).expect(200);
+    expect(body).toMatchObject({
+      state: "ready",
+      result: {
+        exposure: { guideRangePercent: 100 },
+        energy: { energyKwh: 30.25, heatingDegreeHours: 310, energyPerHeatingDegreeHour: 0.098 },
+      },
+    });
+    expect(database.db.prepare("SELECT measurement_lineage FROM derived_analytics_artifacts").get())
+      .toEqual({ measurement_lineage: "verified" });
+  } finally {
+    await runtime.close();
+  }
+});
 
 describe("home performance durable API", () => {
   let runtime: ApiRuntime;

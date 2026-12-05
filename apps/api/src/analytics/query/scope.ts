@@ -10,6 +10,7 @@ import type { ClimateDatabase } from "../../db.js";
 import type { HybridMeasurementCoverageResult } from "../../timeseries/read-facade.js";
 import { compareCodeUnits } from "../../text-order.js";
 import { AnalyticsQueryError } from "./analytics-query.js";
+import { requireAnalyticsDataMode } from "../data-mode.js";
 
 /** Which Homes and sensors a caller may read; a browser session's grants, or everything for MCP inspection. */
 export interface AnalyticsScopeAccess {
@@ -23,14 +24,7 @@ export function resolveAnalyticsScopeSensors(
   request: { dataMode: DataMode; scope: AnalyticsEntityScope },
   access: AnalyticsScopeAccess,
 ): Sensor[] {
-  const activeDataMode = database.isRealDataMode() ? "live" : "demo";
-  if (request.dataMode !== activeDataMode) {
-    throw new AnalyticsQueryError(
-      409,
-      "ANALYTICS_DATA_MODE_MISMATCH",
-      `This local database is in ${activeDataMode} mode; cross-mode analytics queries are not allowed`,
-    );
-  }
+  requireAnalyticsDataMode(database, request.dataMode);
   const house = database.getHouse(request.scope.id);
   if (!house || !access.house(house.id)) {
     throw new AnalyticsQueryError(404, "ANALYTICS_SCOPE_NOT_FOUND", "Analytics house scope was not found");

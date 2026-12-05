@@ -11,7 +11,7 @@ import {
   summarizeMcpProperty,
   summarizeMcpPropertyArea,
 } from "./validation.js";
-import { forecastMeasurement, temperatureHumidityForecast } from "../analytics/forecast/measurement-forecast.js";
+import { forecastMeasurement, temperatureHumidityForecast, withForecastMeasurementScope } from "../analytics/forecast/measurement-forecast.js";
 import { MOCK_SCENARIOS } from "../demo/mock-engine.js";
 import { getHouseWeather } from "./weather-tools.js";
 import { measurementSnapshot } from "./history-tools.js";
@@ -75,7 +75,7 @@ export function createToolHandlers(runtime: McpRuntime): Record<string, ToolHand
     list_property_notes: (args) => listPropertyNotes(runtime, args),
     list_houses: (args) => database.listHouses(args.propertyId === undefined ? undefined : requiredToolString(args, "propertyId")).map(summarizeMcpHouse),
     get_house: (args) => requireMcpHouse(database, requiredToolString(args, "houseId")),
-    get_daily_analytics_findings: (args) => dailyAnalyticsFindings(runtime, args),
+    get_daily_analytics_findings: (args, signal) => dailyAnalyticsFindings(runtime, args, signal),
     list_stugubys: () => stugubyStore.listStugubys().map((stuguby) => summarizeMcpStuguby(runtime, stuguby)),
     get_stuguby: (args) => getMcpStuguby(runtime, args),
     search_locations: (args) => locationDiscovery.search(
@@ -94,17 +94,17 @@ export function createToolHandlers(runtime: McpRuntime): Record<string, ToolHand
     ),
     get_house_opening_states: (args) => houseOpeningStates(runtime, args),
     get_opening_activity: (args) => openingActivity(runtime, args),
-    get_home_performance: (args) => homePerformance(runtime, args),
-    get_home_monitoring: (args) => homeMonitoring(runtime, args),
-    compare_calendar_periods: (args) => calendarComparison(runtime, args),
+    get_home_performance: (args, signal) => homePerformance(runtime, args, signal),
+    get_home_monitoring: (args, signal) => homeMonitoring(runtime, args, signal),
+    compare_calendar_periods: (args, signal) => calendarComparison(runtime, args, signal),
     get_house_electricity_price: (args) => houseElectricityPrice(runtime, args),
-    get_house_energy_cost: (args) => houseEnergyCost(runtime, args),
-    get_house_energy_summary: (args) => houseEnergySummary(runtime, args),
+    get_house_energy_cost: (args, signal) => runtime.analyticsWorkLimiter.run("energy-cost", () => houseEnergyCost(runtime, args, signal), signal),
+    get_house_energy_summary: (args, signal) => runtime.analyticsWorkLimiter.run("energy-summary", () => houseEnergySummary(runtime, args, signal), signal),
     get_house_energy_projection: (args, signal) => houseEnergyProjection(runtime, args, signal),
     list_heat_pump_states: (args) => listHeatPumpStates(runtime, args),
     query_heat_pump_history: (args) => heatPumpHistory(runtime, args),
     query_outdoor_temperature_history: (args) => outdoorTemperatureHistory(runtime, args),
-    get_home_moisture_response: (args) => homeMoistureResponse(runtime, args),
+    get_home_moisture_response: (args, signal) => homeMoistureResponse(runtime, args, signal),
     run_thermal_simulation: (args, signal) => thermalSimulation(runtime, args, signal),
     get_house_thermal_isolation: (args, signal) => thermalIsolation(runtime, args, signal),
     list_sensors: (args) => database.listSensors(optionalToolString(args, "houseId")),
@@ -116,12 +116,15 @@ export function createToolHandlers(runtime: McpRuntime): Record<string, ToolHand
     summarize_home_measurements: (args) => homeMeasurementSummary(runtime, args),
     query_analytics: (args, signal) => queryAnalytics(runtime, args, signal),
     get_measurement_coverage: (args, signal) => measurementCoverage(runtime, args, signal),
-    forecast_measurement: (args) => {
+    forecast_measurement: (args, signal) => {
       const sensorId = requiredToolString(args, "sensorId");
       const metric = requiredToolString(args, "metric");
       requireMcpMeasurementTarget(database, sensorId, metric);
       const hours = mcpBoundedInteger(args.hours, "hours", 12, 1, 168);
-      return forecastMeasurement(database, { sensorId, metric, hours, telemetryReader }).then((result) => result.points);
+      return runtime.analyticsWorkLimiter.run("measurement-forecast", () =>
+        withForecastMeasurementScope(runtime, signal, async (scope) => (
+          await forecastMeasurement(database, { sensorId, metric, hours, telemetryReader, ...scope })
+        ).points), signal);
     },
     get_sensor_snapshot: (args) => {
       const sensorId = requiredToolString(args, "sensorId");
@@ -130,11 +133,13 @@ export function createToolHandlers(runtime: McpRuntime): Record<string, ToolHand
       return { ...sensor, reading: database.getLatestReading(sensorId) };
     },
     query_history: (args) => querySensorHistory(runtime, args),
-    forecast_sensor: (args) => {
+    forecast_sensor: (args, signal) => {
       const sensorId = requiredToolString(args, "sensorId");
       requireMcpSensor(database, sensorId);
       const hours = mcpBoundedInteger(args.hours, "hours", 12, 1, 168);
-      return temperatureHumidityForecast(database, { sensorId, hours, telemetryReader });
+      return runtime.analyticsWorkLimiter.run("forecast-series", () =>
+        withForecastMeasurementScope(runtime, signal, (scope) =>
+          temperatureHumidityForecast(database, { sensorId, hours, telemetryReader, ...scope })), signal);
     },
     list_active_alerts: () => database.listAlertEvents(200, true),
     list_alert_rules: () => database.listAlertRules(),

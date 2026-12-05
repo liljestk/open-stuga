@@ -335,7 +335,7 @@ function readTimeseriesConfig(env: Env): Pick<AppConfig,
   | "retentionDays" | "timeseriesEnabled" | "timeseriesRequired" | "timeseriesHost" | "timeseriesPort"
   | "timeseriesDatabase" | "timeseriesUser" | "timeseriesPassword" | "timeseriesSslMode" | "timeseriesSslCa"
   | "timeseriesPoolMax" | "timeseriesConnectTimeoutMs" | "timeseriesStatementTimeoutMs" | "timeseriesBatchSize"
-  | "timeseriesColumnstoreAfterDays" | "timeseriesStoragePath"> {
+  | "timeseriesColumnstoreAfterDays" | "timeseriesStoragePath" | "analyticsMeasurementLineage"> {
   const enabled = booleanValue(env.TIMESERIES_ENABLED, false);
   const required = booleanValue(env.TIMESERIES_REQUIRED, false);
   if (required && !enabled) throw new Error("TIMESERIES_REQUIRED=true requires TIMESERIES_ENABLED=true");
@@ -344,6 +344,10 @@ function readTimeseriesConfig(env: Env): Pick<AppConfig,
   if (retentionDays > 0 && !enabled) throw new Error("RETENTION_DAYS requires TIMESERIES_ENABLED=true");
   const caFile = optional(env.TIMESERIES_SSL_CA_FILE);
   const storagePath = optional(env.TIMESERIES_STORAGE_PATH);
+  const lineage = optional(env.ANALYTICS_MEASUREMENT_LINEAGE) ?? "compatibility";
+  if (lineage !== "compatibility" && lineage !== "verified") {
+    throw new Error("ANALYTICS_MEASUREMENT_LINEAGE must be compatibility or verified");
+  }
   return {
     // Zero keeps the complete redundant SQLite copy. A positive value bounds
     // only the hot copy after archive reconciliation; Timescale raw data is
@@ -351,6 +355,7 @@ function readTimeseriesConfig(env: Env): Pick<AppConfig,
     retentionDays,
     timeseriesEnabled: enabled,
     timeseriesRequired: required,
+    analyticsMeasurementLineage: lineage,
     timeseriesHost: optional(env.TIMESERIES_HOST) ?? APP_CONFIG_DEFAULTS.timeseriesHost,
     timeseriesPort: positiveInteger(env.TIMESERIES_PORT, APP_CONFIG_DEFAULTS.timeseriesPort),
     timeseriesDatabase: optional(env.TIMESERIES_DATABASE) ?? APP_CONFIG_DEFAULTS.timeseriesDatabase,

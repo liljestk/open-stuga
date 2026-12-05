@@ -2,6 +2,7 @@ import { PGlite } from "@electric-sql/pglite";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { RollupsMaterializingError } from "../src/timeseries/read-support.js";
 import { buildBaseSchemaSql } from "../src/timeseries/schema.js";
+import { orderedAnalyticsSql } from "../src/timeseries/store/measurement-analytics-rollup-sql.js";
 import type { MeasurementAnalyticsRollupQuery } from "../src/timeseries/types.js";
 import { FakePool, queryResult, storeFor } from "./timeseries-store-test-support.js";
 
@@ -18,6 +19,66 @@ const CLOCK = `TIMESTAMPTZ '${NOW}'`;
 const FROM = "2026-09-01T00:07:00.000Z";
 const ORDERED_READ = "summary_width INTERVAL)";
 const ENQUEUE = "INSERT INTO \"telemetry\".\"measurement_ordered_rollup_dirty\" AS dirty";
+
+it("mixes cached canonical days with raw pending days and the active tail", async () => {
+  const db = new PGlite();
+  try {
+    await db.exec("SET TIME ZONE 'UTC'");
+    for (const sql of buildBaseSchemaSql("telemetry")) await db.exec(sql);
+    await db.exec(`ALTER TABLE telemetry.measurement_samples DROP CONSTRAINT measurement_samples_pkey,
+      ADD UNIQUE NULLS NOT DISTINCT (sensor_id, metric, observed_at, source, data_mode);
+      INSERT INTO telemetry.measurement_samples
+        (sensor_id, metric, observed_at, source, quality, canonical_unit, value, data_mode)
+      SELECT 'meter', 'power', TIMESTAMPTZ '2026-09-01T00:00Z' + n * INTERVAL '5 minutes',
+        'api', CASE WHEN n % 17 = 0 THEN 'stale' ELSE 'good' END, 'W', 500 + n % 100, 'live'
+      FROM generate_series(0, 741) n;
+      INSERT INTO telemetry.measurement_samples
+        (sensor_id, metric, observed_at, source, quality, canonical_unit, value, data_mode)
+      SELECT sensor_id, metric, observed_at, source, 'good', canonical_unit, value + 2000, NULL
+      FROM telemetry.measurement_samples WHERE quality = 'stale';`);
+    let rawOnly = true;
+    let orderedValues: unknown[] = [];
+    const pool = new FakePool(async ({ text, values }) => {
+      if (text.includes(ORDERED_READ)) {
+        orderedValues = values;
+        if (rawOnly) text = orderedAnalyticsSql("telemetry", "canonical");
+      }
+      const result = await db.query<Record<string, unknown>>(text.replaceAll("clock_timestamp()", CLOCK), values);
+      return queryResult(result.rows, result.affectedRows);
+    });
+    const store = storeFor(pool);
+    const power = { sensorId: "meter", metric: "power", aggregation: "time_weighted_mean" } as const;
+    const input = { series: [power], from: FROM, to: NOW, resolution: "1h", qualities: ["good"],
+      excludeSynthetic: true, summary: { resolution: "15m", series: [power] } } as const;
+    const raw = await store.measurementAnalyticsRollup(input);
+    expect(raw.series[0]?.excludedSampleCount).toBe(43);
+    rawOnly = false;
+    expect(await store.measurementAnalyticsRollup(input)).toEqual(raw);
+    expect(await store.rebuildNextMeasurementOrderedRollup()).toMatchObject({ processed: true, stale: false });
+    expect(await store.measurementAnalyticsRollup(input)).toEqual(raw);
+    const cachedSql = orderedAnalyticsSql("telemetry", "canonical-cached").replaceAll("clock_timestamp()", CLOCK);
+    const prefix = cachedSql.slice(0, cachedSql.indexOf("), edge_and_current_bucketed AS")) + ")";
+    const readWindows = async () => (await db.query<{ cached: number; pending: number }>(
+      prefix + ` SELECT (SELECT count(*) FROM closed_states)::INTEGER AS cached,
+        (SELECT count(*) FROM pending_days)::INTEGER AS pending WHERE $5::INTERVAL IS NOT NULL`, orderedValues)).rows[0]!;
+    expect(await readWindows()).toMatchObject({ cached: 95, pending: 1 });
+    while ((await store.rebuildNextMeasurementOrderedRollup()).processed) { /* drain */ }
+    pool.queries.length = 0;
+    expect(await store.measurementAnalyticsRollup(input)).toEqual(raw);
+    expect(pool.queries.some(({ text }) => text.includes(ENQUEUE))).toBe(false);
+    expect(await readWindows()).toMatchObject({ pending: 0 });
+    await store.upsertMeasurementSamples([{ sensorId: "meter", metric: "power", value: 17,
+      canonicalUnit: "W", source: "api", quality: "stale", dataMode: "live", timestamp: "2026-09-01T02:00:00Z" }]);
+    rawOnly = true;
+    const corrected = await store.measurementAnalyticsRollup(input);
+    expect(corrected.series[0]?.excludedSampleCount).toBe(44);
+    rawOnly = false;
+    expect(await store.measurementAnalyticsRollup(input)).toEqual(corrected);
+    expect(await readWindows()).toMatchObject({ pending: 1 });
+  } finally {
+    await db.close();
+  }
+}, 30_000);
 
 describe("ordered analytics read path", () => {
   const db = new PGlite();

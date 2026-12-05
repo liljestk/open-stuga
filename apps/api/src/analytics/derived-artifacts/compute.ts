@@ -25,7 +25,8 @@ import {
   runMoistureResponseIsolated,
   runThermalIsolationIsolated,
 } from "./fit-isolate.js";
-import type { DerivedIdentity, DerivedResult, StoredDerivedJob } from "./types.js";
+import type { DerivedIdentity, DerivedMeasurementLineage, DerivedResult, StoredDerivedJob } from "./types.js";
+import { thermalMeasurementCoverage } from "../thermal/measurement-coverage.js";
 import { compareCodeUnits } from "../../text-order.js";
 
 const BOUNDARY_PADDING_MS = 2 * 3_600_000;
@@ -88,6 +89,7 @@ export function derivedIdentity(input: {
   kind: DurableDerivedAnalyticsKind;
   houseId: string;
   dataMode: DataMode;
+  measurementLineage?: DerivedMeasurementLineage;
   windowDays?: number;
   now: Date;
   heatPumpConnectionIds: readonly string[];
@@ -99,11 +101,13 @@ export function derivedIdentity(input: {
   const cutoff = lastCompleteDayCutoff(input.now, house.timezone);
   const algorithmVersion = (input.algorithmVersions ?? DERIVED_ANALYTICS_ALGORITHM_VERSIONS)[input.kind];
   const evidenceVersion = derivedEvidenceVersion(input.database, input.houseId, input.kind);
+  const measurementLineage = input.measurementLineage ?? "compatibility";
   const identityKey = digest({
     identitySchema: "derived-artifact-v2",
     kind: input.kind,
     houseId: input.houseId,
     dataMode: input.dataMode,
+    ...(measurementLineage === "verified" ? { measurementLineage } : {}),
     windowDays,
     cutoff,
     algorithmVersion,
@@ -115,6 +119,7 @@ export function derivedIdentity(input: {
     kind: input.kind,
     houseId: input.houseId,
     dataMode: input.dataMode,
+    measurementLineage,
     windowDays,
     cutoff,
     algorithmVersion,
@@ -154,6 +159,7 @@ export class DerivedAnalyticsComputer {
         telemetryReader: this.#telemetryReader,
         heatPumpConnectionIds: this.#heatPumpConnectionIds(house.id),
         evaluatedAt: job.cutoff,
+        lineage: job.measurementLineage,
         ...withSignal(signal),
       });
     }
@@ -173,11 +179,13 @@ export class DerivedAnalyticsComputer {
     const metrics = job.kind === "thermal-isolation"
       ? ["temperature"] as const
       : ["temperature", "humidity"] as const;
-    const coverage = (await this.#telemetryReader.measurementCoverage({
+    const scope = job.measurementLineage === "verified" ? { dataMode: job.dataMode } : {};
+    const coverage = await thermalMeasurementCoverage(this.#telemetryReader, {
       sensorIds: sensors.map((sensor) => sensor.id),
       metrics: [...metrics],
+      ...scope,
       ...withSignal(signal),
-    })).records;
+    });
     const withTemperature = new Set(coverage
       .filter((item) => item.metric === "temperature")
       .map((item) => item.sensorId));
@@ -219,6 +227,7 @@ export class DerivedAnalyticsComputer {
         to,
         bucketMinutes: 5,
         limitPerMetric: 5_000,
+        ...scope,
         ...withSignal(signal),
       });
       indoorSamplesBySensor.set(sensor.id, read.records);

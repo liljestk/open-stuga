@@ -3,6 +3,71 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { buildBaseSchemaSql } from "../src/timeseries/schema.js";
 import { orderedAnalyticsSql } from "../src/timeseries/store/measurement-analytics-rollup-sql.js";
 import { measurementCostRollupSql } from "../src/timeseries/store/measurement-cost-rollup-sql.js";
+import { FakePool, queryResult, storeFor } from "./timeseries-store-test-support.js";
+
+it("prices canonical prepared measurements from raw rows until their cached states are current", async () => {
+  const db = new PGlite();
+  try {
+    for (const sql of buildBaseSchemaSql("telemetry")) await db.exec(sql);
+    await db.exec(`ALTER TABLE telemetry.measurement_samples DROP CONSTRAINT measurement_samples_pkey,
+      ADD UNIQUE NULLS NOT DISTINCT (sensor_id, metric, observed_at, source, data_mode);
+      INSERT INTO telemetry.measurement_samples
+        (sensor_id, metric, observed_at, source, quality, canonical_unit, value, data_mode) VALUES
+        ('meter','energy','2026-08-01T00:00Z','api','good','kWh',10,'live'),
+        ('meter','energy','2026-08-01T00:00Z','api','good','kWh',50,NULL),
+        ('meter','energy','2026-08-01T00:08Z','api','stale','kWh',11,'live'),
+        ('meter','energy','2026-08-01T00:08Z','api','good','kWh',60,NULL),
+        ('meter','energy','2026-08-01T00:10Z','api','good','kWh',12,'live'),
+        ('meter','energy','2026-08-01T00:20Z','api','good','kWh',15,'live'),
+        ('meter','power','2026-08-01T00:00Z','api','good','W',1200,'live'),
+        ('meter','power','2026-08-01T00:00Z','api','good','W',9000,NULL),
+        ('meter','power','2026-08-01T00:10Z','api','good','W',600,'live'),
+        ('meter','power','2026-08-01T00:10Z','api','good','W',9000,NULL);
+      INSERT INTO telemetry.electricity_price_samples
+        (property_id, starts_at, ends_at, source, raw_price_cents_per_kwh, fetched_at) VALUES
+        ('property','2026-08-01T00:00Z','2026-08-01T00:15Z','api',10,'2026-08-01T00:00Z'),
+        ('property','2026-08-01T00:15Z','2026-08-01T00:30Z','api',20,'2026-08-01T00:15Z');`);
+    let invalidateBeforeRead = false;
+    const pool = new FakePool(async ({ text, values }) => {
+      if (invalidateBeforeRead && text.includes("FROM closed_states")) {
+        invalidateBeforeRead = false;
+        await db.exec("UPDATE telemetry.measurement_ordered_rollup_generations SET current_seq = current_seq + 1 WHERE metric = 'power'");
+      }
+      return queryResult((await db.query<Record<string, unknown>>(text, values)).rows);
+    });
+    const store = storeFor(pool);
+    const query = { sensorId: "meter", propertyId: "property", from: "2026-08-01T00:05:00Z", to: "2026-08-01T00:20:00Z", excludeSynthetic: true };
+    const energy = await store.energyCostAggregate(query);
+    const power = await store.powerCostAggregate(query);
+    expect(energy.deltaCount).toBe(2);
+    expect(energy.consumptionKwh).toBeCloseTo(4, 9);
+    expect(energy.spotCostEur).toBeCloseTo(0.55, 9);
+    expect(power.consumptionKwh).toBeCloseTo(0.2, 9);
+    expect(power.spotCostEur).toBeCloseTo(0.025, 9);
+    expect(pool.queries.filter(({ text }) => text.includes("AS coverage_complete")).map(({ text }) =>
+      text.includes("FROM closed_states"))).toEqual([false, false]);
+    const rebuilt = [await store.rebuildNextMeasurementOrderedRollup(), await store.rebuildNextMeasurementOrderedRollup()];
+    expect(rebuilt.map(({ metric }) => metric).sort()).toEqual(["energy", "power"]);
+    expect(rebuilt).toEqual(rebuilt.map(() => expect.objectContaining({ processed: true, stale: false })));
+    expect(await store.energyCostAggregate(query)).toEqual(energy);
+    expect(await store.powerCostAggregate(query)).toEqual(power);
+    expect(pool.queries.filter(({ text }) => text.includes("AS coverage_complete")).map(({ text }) =>
+      text.includes("FROM closed_states"))).toEqual([false, false, true, true]);
+
+    const version = await db.query<{ built_algorithm_version: number }>(
+      "SELECT DISTINCT built_algorithm_version FROM telemetry.measurement_ordered_rollup_dirty");
+    expect(version.rows).toEqual([{ built_algorithm_version: 3 }]);
+    // The same generation built by the legacy algorithm is insufficient.
+    await db.exec("UPDATE telemetry.measurement_ordered_rollup_dirty SET built_algorithm_version = 2 WHERE metric = 'energy'");
+    expect(await store.energyCostAggregate(query)).toEqual(energy);
+    expect(pool.queries.at(-1)?.text).not.toContain("FROM closed_states");
+    invalidateBeforeRead = true;
+    expect(await store.powerCostAggregate(query)).toEqual(power);
+    expect(pool.queries.slice(-2).map(({ text }) => text.includes("FROM closed_states"))).toEqual([true, false]);
+  } finally {
+    await db.close();
+  }
+}, 30_000);
 
 describe("bounded electricity SQL windows", () => {
   const db = new PGlite();

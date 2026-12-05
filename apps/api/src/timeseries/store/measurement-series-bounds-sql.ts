@@ -6,8 +6,9 @@ export function measurementSeriesBoundsSql(schema: string, input: {
   until: string;
   qualities: string;
   excludeSynthetic: string;
+  measurements?: string;
 }): string {
-  const measurements = qualifiedName(schema, "measurement_samples");
+  const measurements = input.measurements ?? qualifiedName(schema, "measurement_samples");
   const probe = (order: "ASC" | "DESC") => `
     SELECT sample.observed_at FROM ${measurements} sample
     WHERE sample.sensor_id = requested.sensor_id AND sample.metric = requested.metric

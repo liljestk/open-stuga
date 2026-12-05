@@ -148,11 +148,12 @@ const FLEXIBLE_READ_CONCURRENCY = 2;
  * pumps are not devices whose runs can simply move.
  */
 export async function measureFlexibleLoads(input: {
-  reader: Pick<HybridTelemetryReader, "measurementHistoryBucketed">;
+  reader: Pick<HybridTelemetryReader, "measurementHistoryBucketed" | "thermalMeasurementHistory">;
   sensors: readonly Sensor[];
   prices: readonly PropertyElectricityPricePoint[];
   now: number;
   signal?: AbortSignal;
+  dataMode?: import("@climate-twin/contracts").DataMode;
 }): Promise<EnergyFlexibleLoad[]> {
   const from = input.now - FLEXIBLE_PROFILE_DAYS * 86_400_000;
   const intervals = input.prices.flatMap((price) => {
@@ -165,11 +166,15 @@ export async function measureFlexibleLoads(input: {
   const devices = input.sensors.filter((sensor) => sensor.enabled && sensor.energyMeterRole !== "whole_home"
     && !(sensor.tags ?? []).includes(HEAT_PUMP_SENSOR_TAG)).slice(0, MAX_FLEXIBLE_DEVICES);
   const loads = await mapWithConcurrency(devices, FLEXIBLE_READ_CONCURRENCY, async (sensor) => {
-    const read = await input.reader.measurementHistoryBucketed({
-      sensorId: sensor.id, metric: "power", from: new Date(from).toISOString(), to: new Date(input.now).toISOString(),
-      bucketSeconds: FLEXIBLE_BUCKET_MS / 1_000, limit: FLEXIBLE_PROFILE_DAYS * 288 + 2,
+    const range = {
+      sensorId: sensor.id, from: new Date(from).toISOString(), to: new Date(input.now).toISOString(),
       ...withSignal(input.signal),
-    }).catch(nullWhenTemporarilyUnavailable(input.signal));
+    };
+    const limit = FLEXIBLE_PROFILE_DAYS * 288 + 2;
+    const read = await (input.dataMode === undefined
+      ? input.reader.measurementHistoryBucketed({ ...range, metric: "power", bucketSeconds: FLEXIBLE_BUCKET_MS / 1_000, limit })
+      : input.reader.thermalMeasurementHistory({ ...range, metrics: ["power"], bucketMinutes: FLEXIBLE_BUCKET_MS / 60_000,
+        limitPerMetric: limit, dataMode: input.dataMode })).catch(nullWhenTemporarilyUnavailable(input.signal));
     if (!read) return null;
     const profile = flexibleLoadProfile(
       read.records.map((record) => ({ time: Date.parse(record.timestamp), watts: record.value })),

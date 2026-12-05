@@ -2,14 +2,15 @@ import { withResponseSignal } from "../../app/response-signal.js";
 import type express from "express";
 import type { ForecastSeriesResponse } from "@climate-twin/contracts";
 import type { ClimateDatabase } from "../../db.js";
-import { forecastMeasurement, temperatureHumidityForecast } from "./measurement-forecast.js";
+import { forecastMeasurement, temperatureHumidityForecast, withForecastMeasurementScope } from "./measurement-forecast.js";
 import type { HybridTelemetryReader } from "../../timeseries/read-facade.js";
 import { HttpError } from "../../http-error.js";
 import { measurementId } from "../../app/support/measurement-fields.js";
 import { queryList, safeInteger } from "../../app/support/query-fields.js";
 import type { AnalyticsWorkLimiter } from "../work-limiter.js";
+import type { AnalyticsMeasurementStorage } from "../query/measurement-lineage.js";
 
-export interface ForecastRouteContext {
+export interface ForecastRouteContext extends AnalyticsMeasurementStorage {
   app: express.Express;
   prefix: string;
   v2Prefix: string;
@@ -31,13 +32,13 @@ export function registerForecastRoutes(context: ForecastRouteContext): void {
     const hours = safeInteger(request.query.hours, 12, 1, 168);
     const measurementForecast = await withResponseSignal(response, (signal) => context.analyticsWorkLimiter.run(
       "measurement-forecast",
-      () => forecastMeasurement(context.database, {
+      () => withForecastMeasurementScope(context, signal, (scope) => forecastMeasurement(context.database, {
         sensorId: request.query.sensorId as string,
         metric,
         hours,
         telemetryReader: context.telemetryReader,
-        signal,
-      }),
+        ...scope,
+      })),
       signal,
     ));
     response.json({ forecast: measurementForecast.points, evaluation: measurementForecast.evaluation });
@@ -56,15 +57,15 @@ export function registerForecastRoutes(context: ForecastRouteContext): void {
     const hours = horizonMinutes > 0 ? Math.max(1, Math.ceil(horizonMinutes / 60)) : safeInteger(request.query.hours, 12, 1, 168);
     const series = await withResponseSignal(response, (signal) => context.analyticsWorkLimiter.run(
       "forecast-series",
-      () => Promise.all(selected.map(async (sensorId) => ({
+      () => withForecastMeasurementScope(context, signal, (scope) => Promise.all(selected.map(async (sensorId) => ({
         sensorId,
         forecast: await temperatureHumidityForecast(context.database, {
           sensorId,
           hours,
           telemetryReader: context.telemetryReader,
-          signal,
+          ...scope,
         }),
-      }))),
+      })))),
       signal,
     ));
     const body: ForecastSeriesResponse = {

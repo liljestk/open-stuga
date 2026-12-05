@@ -63,18 +63,23 @@ registerTimeseriesStoreMethods({
     },
   async outdoorTemperatureHistory(this: TimeseriesStoreInternals, query: OutdoorTemperatureHistoryQuery): Promise<OutdoorTemperatureRecord[]> {
       const limit = positiveInteger(query.limit, 20_000, MAX_HISTORY_LIMIT);
+      const { dataMode } = query;
+      const lineage = dataMode === undefined ? "" : ", data_mode";
       const result = await this.__query<OutdoorTemperatureRow>(`SELECT house_id, location_key, observed_at,
-          temperature_c, source, fetched_at, station_id, station_name, metadata
+          temperature_c, source, fetched_at, station_id, station_name, metadata${lineage}
         FROM (
           SELECT house_id, location_key, observed_at, temperature_c, source, fetched_at,
-            station_id, station_name, metadata, ingested_at
+            station_id, station_name, metadata, ingested_at${lineage}
           FROM ${qualifiedName(this.schema, "outdoor_temperature_samples")}
           WHERE house_id = $1 AND location_key = $2
             AND observed_at >= $3::TIMESTAMPTZ AND observed_at <= $4::TIMESTAMPTZ
+            ${dataMode === undefined ? "" : "AND data_mode = $6"}
           ORDER BY observed_at DESC, ingested_at DESC, source DESC
           LIMIT $5
         ) recent
-        ORDER BY observed_at ASC, source ASC`, [query.houseId, query.locationKey, query.from, query.to, limit], query);
+        ORDER BY observed_at ASC, source ASC`, [
+        query.houseId, query.locationKey, query.from, query.to, limit, ...(dataMode === undefined ? [] : [dataMode]),
+      ], query);
       return result.rows.map(outdoorTemperatureFromRow);
     },
   async electricityPriceHistory(this: TimeseriesStoreInternals, query: ElectricityPriceHistoryQuery): Promise<ElectricityPriceRecord[]> {

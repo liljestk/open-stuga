@@ -1,4 +1,4 @@
-import { roleCanAccessNonGuestConfiguration } from "@climate-twin/contracts";
+import { roleCanAccessNonGuestConfiguration, withSignal } from "@climate-twin/contracts";
 import { withResponseSignal } from "../../app/response-signal.js";
 import type express from "express";
 import type { ClimateDatabase } from "../../db.js";
@@ -7,11 +7,13 @@ import type { EnergyProjectionCache } from "../../electricity/projection-cache.j
 import { HttpError } from "../../http-error.js";
 import { requestPrincipal } from "../../app/support/local-sessions.js";
 import { AnalyticsDiagnosticsService } from "./service.js";
+import type { AppConfig } from "../../config.js";
 
 export interface AnalyticsDiagnosticsRouteContext {
   app: express.Express;
   v2Prefix: string;
   database: ClimateDatabase;
+  config: Pick<AppConfig, "analyticsMeasurementLineage">;
   energySummaries: EnergySummaryCache;
   energyProjections: EnergyProjectionCache;
   visibility(response: express.Response): {
@@ -35,7 +37,9 @@ export function registerAnalyticsDiagnosticsRoutes(context: AnalyticsDiagnostics
       throw new HttpError(403, "GUEST_READ_ONLY", "Guest accounts cannot read analytics diagnostics");
     }
     const sensors = context.database.listSensors(house.id).filter((sensor) => sensor.enabled && access.sensor(sensor.id));
-    const diagnostics = await withResponseSignal(response, (signal) => service.diagnose(house, sensors, signal));
+    const diagnostics = await withResponseSignal(response, (signal) => service.diagnose(house, sensors, {
+      ...withSignal(signal), verifiedMeasurements: context.config.analyticsMeasurementLineage === "verified",
+    }));
     response.setHeader("cache-control", "private, no-store");
     response.json({ diagnostics });
   });

@@ -26,7 +26,8 @@ import { EnergyPlanningPanel } from "./EnergyPlanningPanel";
 import { useHomeEnergyProjectionQuery } from "../data/energy/homeEnergyProjectionQuery";
 import { ElectricityBillCheckPanel } from "./ElectricityBillCheckPanel";
 import { ElectricityTariffPanel } from "./ElectricityTariffPanel";
-import { summaryQueryState, summaryRefreshState } from "./energySummaryState";
+import { energyQueryResult, energyScopeIssue, energyUnavailableLabel, summaryQueryState, summaryRefreshState } from "./energySummaryState";
+import { EnergyOptimizerRecovery, EnergyScopeRecovery } from "./EnergyScopeRecovery";
 import { PropertyEnergyOverview } from "./PropertyEnergyOverview";
 import {
   freshElectricitySample,
@@ -187,18 +188,24 @@ export function EnergyPage({ state, dataMode = "live", house = null, propertyId:
   const priceHistoryError = priceHistoryQuery.isError;
   const optimizationQuery = useEnergyOptimizationQuery(propertyId, optimizationOpen);
   const optimization = optimizationQuery.isError ? null : optimizationQuery.data ?? null;
-  const optimizationError = optimizationQuery.isError;
   const priceUnavailable = house
     ? homePriceQuery.isError || Boolean(homePriceQuery.data && !homePrice)
     : propertyPriceQuery.isError || Boolean(propertyPrice?.current && !currentPropertyPrice);
   const priceRequestError = house ? homePriceQuery.error : propertyPriceQuery.error;
   const priceAccessDenied = priceRequestError instanceof ApiRequestError && priceRequestError.status === 403;
-  const dailySummary = dailySummaryQuery.data ?? null;
-  const energyCost = energyCostQuery.data ?? null;
-  const rollingSummary = rollingSummaryQuery.data ?? null;
+  const scopeIssue = energyScopeIssue(dailySummaryQuery, energyCostQuery, rollingSummaryQuery, projectionQuery);
+  const dailySummary = energyQueryResult(dailySummaryQuery, scopeIssue);
+  const energyCost = energyQueryResult(energyCostQuery, scopeIssue);
+  const rollingSummary = energyQueryResult(rollingSummaryQuery, scopeIssue);
+  const retrySummaries = () => {
+    void dailySummaryQuery.refetch();
+    void energyCostQuery.refetch();
+    void rollingSummaryQuery.refetch();
+    void projectionQuery.refetch();
+  };
   // A refresh that is still preparing or failed keeps the figures already shown.
-  const dailyRefresh = summaryRefreshState(dailySummaryQuery);
-  const costRefresh = summaryRefreshState(energyCostQuery);
+  const dailyRefresh = summaryRefreshState(dailySummaryQuery, scopeIssue);
+  const costRefresh = summaryRefreshState(energyCostQuery, scopeIssue);
   const energyCostBusy = summariesEnabled && costRefresh.busy;
   const energyCostError = costRefresh.failed;
   const summariesPreparing = summariesEnabled && (dailyRefresh.busy || costRefresh.busy);
@@ -268,9 +275,9 @@ export function EnergyPage({ state, dataMode = "live", house = null, propertyId:
       ? sensors[0]!.name
       : t("energy.combinedSources", { count: reporting, total: sensors.length });
   const powerSourceLabel = combinedSourceLabel(powerSensors, powerSources.length);
-  const dailyState = summaryQueryState(summariesEnabled ? dailySummaryQuery : undefined, dailySummary);
+  const dailyState = summaryQueryState(summariesEnabled ? dailySummaryQuery : undefined, dailySummary, scopeIssue);
   const energySourceLabel = dailyState === "loading" ? t("energy.costLoading")
-    : dailyState === "unavailable" ? t("energy.summaryUnavailable")
+    : dailyState === "unavailable" ? t(energyUnavailableLabel(scopeIssue))
     : dailyState === "empty" ? t("energy.costUsageUnavailable")
     : `${combinedSourceLabel(totalElectricitySensors, dailySummary?.sourceCount ?? 0)}${dailyState === "partial" ? ` · ${t("energy.propertyPartial")}` : ""}`;
   const priceSourceLabel = homePrice?.effectivePriceEurPerKwh !== undefined && homePrice?.effectivePriceEurPerKwh !== null
@@ -278,7 +285,7 @@ export function EnergyPage({ state, dataMode = "live", house = null, propertyId:
     : sources.electricity_price?.sensor.name ?? t("energy.waitingForSource");
   const energyCostBasis = (() => {
     if (energyCostBusy) return t("energy.costLoading");
-    if (energyCostError || (energyCost?.failedSourceCount ?? 0) > 0) return t("energy.summaryUnavailable");
+    if (energyCostError || (energyCost?.failedSourceCount ?? 0) > 0) return t(energyUnavailableLabel(scopeIssue));
     if (!energyCost || energyCost.totalSources === 0 || energyCost.consumptionKwh === null) {
       return t("energy.costUsageUnavailable");
     }
@@ -444,15 +451,15 @@ export function EnergyPage({ state, dataMode = "live", house = null, propertyId:
       </section>
 
       {summariesPreparing && <p className="energy-waiting" role="status">{t("energy.costLoading")}</p>}
-      {(dailyState === "unavailable" || energyCostError || (energyCost?.failedSourceCount ?? 0) > 0) && <p className="energy-waiting" role="status">
-        {t("energy.summaryUnavailable")} <button type="button" className="secondary-button" onClick={() => { void dailySummaryQuery.refetch(); void energyCostQuery.refetch(); }}>{t("common.retry")}</button>
-      </p>}
+      <EnergyScopeRecovery issue={scopeIssue} retry={retrySummaries}
+        unavailable={dailyState === "unavailable" || energyCostError || (energyCost?.failedSourceCount ?? 0) > 0}
+        retryUnavailable={() => { void dailySummaryQuery.refetch(); void energyCostQuery.refetch(); }} />
 
       {!anyData && electricitySensors.length > 0 && <p className="energy-waiting" role="status"><TriangleAlert size={17} aria-hidden="true" />{t("energy.waitingForReadings")}</p>}
 
       <EnergyPlanningPanel
         sensors={electricitySensors}
-        projection={projectionQuery.data ?? null}
+        projection={energyQueryResult(projectionQuery, scopeIssue)}
         rollingSummary={rollingSummary}
       />
 
@@ -502,7 +509,7 @@ export function EnergyPage({ state, dataMode = "live", house = null, propertyId:
         <div className="energy-optimizer-content">
           <p>{t("energy.optimizer.description")}</p>
           {optimizationQuery.isFetching && <p role="status">{t("energy.optimizer.loading")}</p>}
-          {optimizationError && <p className="energy-waiting" role="status"><TriangleAlert size={17} aria-hidden="true" /> {t("energy.optimizer.unavailable")} <button type="button" className="secondary-button" onClick={() => { void optimizationQuery.refetch(); }}>{t("common.retry")}</button></p>}
+          <EnergyOptimizerRecovery error={optimizationQuery.error} retry={() => { void optimizationQuery.refetch(); }} />
           {optimization && <>
             <div className="energy-optimizer-windows">{optimization.suggestedWindows.slice(0, 3).map((window) => <article key={window.startAt} className={window.rank}><Clock3 size={18} aria-hidden="true" /><span><strong>{formatOptimizationWindow(window.startAt, window.endAt, locale, house?.timezone)}</strong><small>{t("energy.optimizer.priceComparison", { price: window.averagePriceCentsPerKwh.toFixed(2), percent: Math.abs(window.relativeToAveragePercent).toFixed(0), comparison: window.relativeToAveragePercent <= 0 ? t("energy.optimizer.below") : t("energy.optimizer.above") })}</small></span></article>)}</div>
             <dl className="energy-optimizer-baseline"><div><dt>{t("energy.optimizer.consumption24h")}</dt><dd>{optimization.recentDailyConsumptionKwh === null ? t("energy.optimizer.notEnoughData") : `${optimization.recentDailyConsumptionKwh.toFixed(2)} kWh`}</dd></div><div><dt>{t("energy.optimizer.baseload")}</dt><dd>{optimization.baselinePowerWatts === null ? t("energy.optimizer.notEnoughData") : `${optimization.baselinePowerWatts.toFixed(0)} W`}</dd></div><div><dt>{t("energy.optimizer.peak")}</dt><dd>{optimization.peakPowerWatts === null ? t("energy.optimizer.notEnoughData") : `${optimization.peakPowerWatts.toFixed(0)} W`}</dd></div></dl>

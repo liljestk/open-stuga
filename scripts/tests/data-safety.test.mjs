@@ -322,8 +322,8 @@ test("outdoor condition JSON is inventoried and preserved losslessly in Timescal
       return { rows: [], rowCount: 0 };
     },
   };
-  await upsertBatch(client, "telemetry", "outdoor_temperature_samples", payload);
-  const verification = await verifyBatch(client, "telemetry", "outdoor_temperature_samples", payload);
+  await upsertBatch(client, "outdoor_temperature_samples", { schema: "telemetry", payload });
+  const verification = await verifyBatch(client, "outdoor_temperature_samples", { schema: "telemetry", payload });
   assert.equal(verification.matchingRows, 1);
   assert.equal(queries.length, 2);
   for (const query of queries) {
@@ -479,6 +479,7 @@ test("Timescale recovery preserves roles and records fail-closed ownership valid
   const dumpArguments = timescaleDumpArguments(dump);
   assert.equal(dumpArguments.includes("--no-owner"), false);
   assert.equal(dumpArguments.includes("--no-privileges"), true);
+  assert.equal(dumpArguments.includes("--exclude-table-data=*.stugu_archive_generation"), true);
 
   const plan = timescaleRestorePlan(options, dump, validator);
   assert.equal(plan.ownershipMode, "preserve-source-roles");
@@ -516,7 +517,7 @@ test("migration requires and validates canonical hypertables under a dedicated m
       return { rows: [], rowCount: 0 };
     },
   };
-  const result = await provisionDestination(client, "telemetry", 123_456);
+  const result = await provisionDestination(client, { schema: "telemetry", maintenanceTimeoutMs: 123_456 });
   assert.equal(result.version, "2.28.3");
   assert.deepEqual(result.hypertables, MIGRATION_HYPERTABLES.map(({ table }) => table));
   assert.ok(queries.some(({ text }) => text === "CREATE EXTENSION IF NOT EXISTS timescaledb"));
@@ -551,7 +552,7 @@ test("hypertable validation fails closed and conflicts never overwrite destinati
       return { rows: [], rowCount: 0 };
     },
   };
-  await upsertBatch(writeClient, "telemetry", "measurement_samples", [{
+  await upsertBatch(writeClient, "measurement_samples", { schema: "telemetry", payload: [{
     sensor_id: "sensor-1",
     metric: "temperature",
     observed_at: "2026-07-18T10:00:00.000Z",
@@ -560,7 +561,7 @@ test("hypertable validation fails closed and conflicts never overwrite destinati
     canonical_unit: "degC",
     quality: "good",
     metadata: {},
-  }]);
+  }] });
   assert.match(writes[0].text, /ON CONFLICT[\s\S]+DO NOTHING/u);
   assert.doesNotMatch(writes[0].text, /DO UPDATE/u);
 });

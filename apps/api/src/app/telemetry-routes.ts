@@ -5,7 +5,8 @@ import { queryList, boundedQueryInteger, dateValue, safeInteger } from "./suppor
 import { boundedSseWriter } from "./support/event-streams.js";
 import { localAuthorizationFingerprint, requestPrincipal } from "./support/local-sessions.js";
 import { type Request, type Response } from "express";
-import { temperatureHumidityForecast } from "../analytics/forecast/measurement-forecast.js";
+import { temperatureHumidityForecast, withForecastMeasurementScope } from "../analytics/forecast/measurement-forecast.js";
+import { requireAnalyticsDataMode } from "../analytics/data-mode.js";
 import { withResponseSignal } from "./response-signal.js";
 import { bucketLegacyReadings } from "../timeseries/read-facade.js";
 import { visibleStreamEvent } from "./live-stream-visibility.js";
@@ -97,20 +98,24 @@ export function registerTelemetryRoutes(context: ApiRouteRegistrationContext): v
       const limit = safeInteger(request.query.limit, 20_000, 1, 50_000);
       const bucketSeconds = boundedQueryInteger(request.query.bucketSeconds, "bucketSeconds", 1, 86_400);
       const rawLimit = bucketSeconds === null ? limit + 1 : 100_000;
+      const forecastHours = safeInteger(request.query.forecastHours, 0, 0, 168);
+      const dataMode = context.database.isRealDataMode() ? "live" : "demo";
       const archived = (await context.telemetryReader.legacyReadingHistory({ sensorIds: selected, from, to, limit: rawLimit })).records;
       const requestedReadings = bucketSeconds === null ? archived : bucketLegacyReadings(archived, bucketSeconds);
       const truncated = requestedReadings.length > limit || (bucketSeconds !== null && archived.length === rawLimit);
       const readings = truncated ? requestedReadings.slice(-limit) : requestedReadings;
-      const forecastHours = safeInteger(request.query.forecastHours, 0, 0, 168);
       const forecasts = forecastHours
         ? await withResponseSignal(response, (signal) => context.analyticsWorkLimiter.run(
           "history-forecast",
-          () => Promise.all(selected.map((sensorId) => temperatureHumidityForecast(context.database, {
-            sensorId,
-            hours: forecastHours,
-            telemetryReader: context.telemetryReader,
-            signal,
-          }))),
+          () => withForecastMeasurementScope(context, signal, (scope) => {
+            if (scope.dataMode !== undefined) requireAnalyticsDataMode(context.database, dataMode);
+            return Promise.all(selected.map((sensorId) => temperatureHumidityForecast(context.database, {
+              sensorId,
+              hours: forecastHours,
+              telemetryReader: context.telemetryReader,
+              ...scope,
+            })));
+          }),
           signal,
         ))
         : selected.map(() => []);

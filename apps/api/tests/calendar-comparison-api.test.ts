@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import request from "supertest";
 import { createApi, type ApiRuntime } from "../src/app.js";
 import type { AppConfig } from "../src/config.js";
+import { prepareMeasurementModeIdentity } from "../src/db/migrations/measurement-mode-identity.js";
 
 const config: AppConfig = {
   port: 0,
@@ -47,10 +48,8 @@ function comparison(overrides: Record<string, unknown> = {}) {
 describe("calendar comparison API", () => {
   let runtime: ApiRuntime;
 
-  beforeEach(() => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date("2026-07-29T12:00:00.000Z"));
-    runtime = createApi({ config, startBackground: false });
+  function fixture(lineage: AppConfig["analyticsMeasurementLineage"] = "compatibility") {
+    runtime = createApi({ config: { ...config, analyticsMeasurementLineage: lineage }, startBackground: false });
     runtime.database.activateRealDataMode();
     runtime.database.createHouse({
       id: "calendar-house",
@@ -124,6 +123,12 @@ describe("calendar comparison API", () => {
         quality: "good",
       },
     ]);
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-07-29T12:00:00.000Z"));
+    fixture();
   });
 
   afterEach(async () => {
@@ -190,6 +195,23 @@ describe("calendar comparison API", () => {
     expect(archivedOnly.body.series.some(
       (series: { sourceId: string }) => series.sourceId === "sensor-b",
     )).toBe(true);
+  });
+
+  it("takes both candidate periods and summaries from verified measurement history", async () => {
+    await runtime.close();
+    fixture("verified");
+    const compare = (input = comparison()) => request(runtime.app).post("/api/v2/analytics/calendar-comparison").send(input);
+    await compare().expect(503).expect(({ body }) => expect(body.error.code).toBe("ANALYTICS_VERIFIED_STORAGE_UNREADY"));
+    const database = runtime.database;
+    database.db.exec(`INSERT INTO measurement_samples (sensor_id,metric,timestamp,source,quality,value,canonical_unit)
+      VALUES ('sensor-a','temperature','2023-10-15T09:00:00.000Z','api','good',36,'°C'),
+             ('sensor-a','temperature','2025-10-15T09:01:00.000Z','api','good',36,'°C')`);
+    prepareMeasurementModeIdentity(database.db);
+    const read = await compare().expect(200);
+    expect(read.body.candidates.map(({ key }: { key: string }) => key)).toEqual(["2024-10", "2025-10"]);
+    const combined = read.body.series.filter((series: { sourceId: string }) => series.sourceId === "combined");
+    expect(combined.map((series: { summary: { value: number } }) => series.summary.value)).toEqual([22, 20]);
+    await compare(comparison({ selectedPeriodKeys: ["2023-10"] })).expect(422);
   });
 
   it("accepts only intent fields and rejects unavailable periods and modes", async () => {

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import request from "supertest";
 import { createApi, type ApiRuntime } from "../src/app.js";
 import { loadConfig } from "../src/config.js";
@@ -11,6 +11,7 @@ import {
 } from "../src/analytics/forecast/models.js";
 import { MeasurementForecastService } from "../src/analytics/forecast/service.js";
 import { ClimateDatabase } from "../src/db.js";
+import { prepareMeasurementModeIdentity } from "../src/db/migrations/measurement-mode-identity.js";
 
 const HOUR = 3_600_000;
 const START = Date.parse("2025-11-01T00:00:00.000Z");
@@ -202,6 +203,75 @@ describe("measurement forecast service", () => {
     } finally {
       database.close();
     }
+  });
+
+  it("scopes forecast history, anchor, cache, late corrections and diagnostics to verified live evidence", async () => {
+    runtime = createApi({ config: loadConfig({
+      NODE_ENV: "test", DATABASE_PATH: ":memory:", ANALYTICS_MEASUREMENT_LINEAGE: "verified",
+    }), startBackground: false });
+    const { app, database } = runtime;
+    database.activateRealDataMode();
+    const query = { sensorId: "sensor-01", metric: "humidity", hours: 12 };
+    const forecast = () => request(app).get("/api/v2/measurements/forecast").query(query);
+    for (const endpoint of [
+      forecast(), request(app).get("/api/v1/forecast").query({ sensorId: "sensor-01" }),
+      request(app).get("/api/v1/history").query({ sensorId: "sensor-01", forecastHours: 12 }),
+    ]) {
+      expect((await endpoint.expect(503)).body.error.code).toBe("ANALYTICS_VERIFIED_STORAGE_UNREADY");
+    }
+
+    const hour = Math.floor(Date.now() / HOUR) * HOUR;
+    const legacy = humidityReplay(5);
+    const insertLegacy = database.db.prepare(`INSERT INTO measurement_samples
+      (sensor_id, metric, timestamp, source, quality, value, canonical_unit)
+      VALUES ('sensor-01', 'humidity', ?, 'api', 'good', ?, '%')`);
+    const legacyOffset = hour - legacy.at(-1)!.time;
+    for (const point of legacy) insertLegacy.run(new Date(point.time + legacyOffset).toISOString(), point.value);
+    const compatible = await new MeasurementForecastService(database).forecast(query);
+    expect(compatible.evaluation.status).toBe("ready");
+    prepareMeasurementModeIdentity(database.db);
+    const empty = (await forecast().expect(200)).body;
+    expect(empty).toMatchObject({ forecast: [], evaluation: { status: "insufficient-history", historyFrom: null } });
+
+    const verified = humidityReplay(4);
+    const offset = hour - HOUR - verified.at(-1)!.time;
+    ingest(database, "humidity", verified, offset);
+    const first = (await forecast().expect(200)).body;
+    expect(first.forecast).toHaveLength(12);
+    // The unclassified reading in the current hour cannot move the forecast origin forward.
+    expect(first.forecast[0].timestamp).toBe(new Date(hour).toISOString());
+    const warm = (await forecast().expect(200)).body;
+    expect(warm.evaluation.computedAt).toBe(first.evaluation.computedAt);
+
+    const correction = verified[290]!;
+    ingest(database, "humidity", [{ time: correction.time + 60_000, value: correction.value + 16 }], offset);
+    const recomputed = (await forecast().expect(200)).body;
+    expect(recomputed.evaluation.horizons).not.toEqual(first.evaluation.horizons);
+    expect(database.listVerifiedForecastEvaluations("2000-01-01", "live")).toHaveLength(1);
+    expect(database.listVerifiedForecastEvaluations("2000-01-01", "demo")).toEqual([]);
+    expect(database.latestForecastEvaluation("sensor-01", "humidity")).toEqual(compatible.evaluation);
+    const diagnostics = (await request(app).get("/api/v2/analytics/diagnostics")
+      .query({ houseId: "house-main" }).expect(200)).body.diagnostics;
+    expect(diagnostics.forecasts).toMatchObject([{ metric: "humidity", evaluations: 1 }]);
+  });
+
+  it("fences an in-flight forecast when live mode activates", async () => {
+    runtime = createApi({ config: loadConfig({
+      NODE_ENV: "test", DATABASE_PATH: ":memory:", ANALYTICS_MEASUREMENT_LINEAGE: "verified",
+    }), startBackground: false });
+    const { app, database } = runtime;
+    prepareMeasurementModeIdentity(database.db);
+    const readHistory = database.thermalMeasurementHistoryAsync.bind(database);
+    vi.spyOn(database, "thermalMeasurementHistoryAsync").mockImplementationOnce(async (input) => {
+      const history = await readHistory(input);
+      database.activateRealDataMode();
+      return history;
+    });
+    const response = await request(app).get("/api/v2/measurements/forecast")
+      .query({ sensorId: "sensor-01", metric: "humidity" }).expect(409);
+    expect(response.body.error.code).toBe("ANALYTICS_DATA_MODE_MISMATCH");
+    expect(database.listVerifiedForecastEvaluations("2000-01-01", "demo")).toEqual([]);
+    expect(database.listVerifiedForecastEvaluations("2000-01-01", "live")).toEqual([]);
   });
 
   it("reports insufficient history instead of guessing", async () => {

@@ -30,6 +30,13 @@ function windowWithinLocalFallback(query: CostAggregateQuery): boolean {
   return Number.isFinite(windowMs) && windowMs <= LOCAL_COST_FALLBACK_MAX_WINDOW_MS;
 }
 
+function scopedCost(result: EnergyCostAggregateRecord, query: CostAggregateQuery): EnergyCostAggregateRecord {
+  if (query.dataMode !== undefined && result.dataMode !== query.dataMode) {
+    throw new Error("Cost aggregation did not return the requested verified data mode");
+  }
+  return result;
+}
+
 export async function readCostAggregate(input: {
   query: CostAggregateQuery;
   metric: CostAggregateMetric;
@@ -41,7 +48,7 @@ export async function readCostAggregate(input: {
 }): Promise<EnergyCostAggregateRecord> {
   const cancellation = aborted(input.query.signal);
   if (cancellation) throw cancellation;
-  const localRead = () => input.local.costAggregateAsync(input.metric, input.query);
+  const localRead = async () => scopedCost(await input.local.costAggregateAsync(input.metric, input.query), input.query);
   const archiveRead = input.metric === "energy"
     ? input.archive?.energyCostAggregate
     : input.archive?.powerCostAggregate;
@@ -62,7 +69,7 @@ export async function readCostAggregate(input: {
   }
   try {
     return {
-      ...await archiveRead.call(input.archive, input.query),
+      ...scopedCost(await archiveRead.call(input.archive, input.query), input.query),
       archiveState: archiveIsSynchronizing ? "pending" : "archived",
     };
   } catch (error) {

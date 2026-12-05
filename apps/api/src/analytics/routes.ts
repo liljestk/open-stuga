@@ -1,3 +1,7 @@
+import { registerSavedAnalyticsViewRoutes } from "./saved-views/routes.js";
+import { registerAdaptiveSettingsRoute } from "./adaptive-monitoring/settings-route.js";
+import { registerAdaptiveFindingsRoutes } from "./adaptive-monitoring/findings-routes.js";
+import type { AdaptiveCollectionWorker } from "./adaptive-monitoring/collection-worker.js";
 import { withResponseSignal } from "../app/response-signal.js";
 import type express from "express";
 import type {
@@ -9,7 +13,7 @@ import type {
   OpeningActivityRequest,
 } from "@climate-twin/contracts";
 import { CALENDAR_COMPARISON_UNITS } from "@climate-twin/contracts";
-import { DAILY_ANALYTICS_ALGORITHM_VERSION } from "../daily-analytics-findings.js";
+import { readDailyAnalyticsFindings } from "../daily-analytics-findings/read.js";
 import type { AnalyticsWorkLimiter } from "./work-limiter.js";
 import type { ClimateDatabase } from "../db.js";
 import type { TelemetryBus } from "../events.js";
@@ -24,6 +28,8 @@ import { getOpeningActivity } from "./opening-activity/service.js";
 import type { DerivedAnalyticsCoordinator } from "./derived-artifacts/coordinator.js";
 import { registerHomeMonitoringRoutes } from "./home-monitoring/routes.js";
 import { registerAnalyticsQueryRoutes, type AnalyticsQueryRouteContext } from "./query/routes.js";
+import { requireAnalyticsDataMode } from "./data-mode.js";
+import { analyticsMeasurementReadOptions } from "./query/measurement-lineage.js";
 import { registerAnalyticsDiagnosticsRoutes, type AnalyticsDiagnosticsRouteContext } from "./diagnostics/routes.js";
 import { registerForecastRoutes, type ForecastRouteContext } from "./forecast/routes.js";
 import { registerThermalAnalyticsRoutes, type ThermalAnalyticsRouteContext } from "./thermal-routes.js";
@@ -34,6 +40,7 @@ import {
 interface AnalyticsRouteContext
   extends AnalyticsQueryRouteContext, ForecastRouteContext, ThermalAnalyticsRouteContext, AnalyticsDiagnosticsRouteContext {
   app: express.Express;
+  config: AnalyticsQueryRouteContext["config"] & ThermalAnalyticsRouteContext["config"];
   v2Prefix: string;
   database: ClimateDatabase;
   telemetryReader: HybridTelemetryReader;
@@ -43,6 +50,7 @@ interface AnalyticsRouteContext
   weatherEvents: WeatherEventBroker;
   analyticsWorkLimiter: AnalyticsWorkLimiter;
   derivedAnalytics: DerivedAnalyticsCoordinator;
+  adaptiveCollection: AdaptiveCollectionWorker;
   visibility(response: express.Response): {
     house(houseId: string): boolean;
     sensor(sensorId: string): boolean;
@@ -217,46 +225,26 @@ function calendarComparisonRequest(value: unknown): CalendarComparisonRequest {
 }
 
 export function registerAnalyticsRoutes(context: AnalyticsRouteContext): () => void {
+  registerAdaptiveSettingsRoute(context);
+  registerAdaptiveFindingsRoutes(context, context.adaptiveCollection);
   const removeHomeMonitoringRoutes = registerHomeMonitoringRoutes(context);
+  registerSavedAnalyticsViewRoutes(context);
   const removeAnalyticsQueryRoutes = registerAnalyticsQueryRoutes(context);
   registerAnalyticsDiagnosticsRoutes(context);
   registerForecastRoutes(context);
   registerThermalAnalyticsRoutes(context);
 
-  context.app.get(`${context.v2Prefix}/analytics/findings`, (request, response) => {
+  context.app.get(`${context.v2Prefix}/analytics/findings`, async (request, response) => {
     const houseId = typeof request.query.houseId === "string" ? request.query.houseId.trim() : "";
     if (!houseId || houseId.length > 200) throw new HttpError(400, "INVALID_FIELD", "houseId is required");
     const house = context.database.getHouse(houseId);
     if (!house || !context.visibility(response).house(house.id)) {
       throw new HttpError(404, "ANALYTICS_SCOPE_NOT_FOUND", "Analytics house scope was not found");
     }
-    const dataMode = context.database.isRealDataMode() ? "live" : "demo";
-    const stored = context.database.dailyAnalyticsFindings(house.id, dataMode);
-    const staleAlgorithm = Boolean(
-      stored?.snapshot
-      && stored.snapshot.algorithmVersion !== DAILY_ANALYTICS_ALGORITHM_VERSION,
-    );
+    if (request.query.dataMode !== undefined) requireAnalyticsDataMode(context.database, dataMode(request.query.dataMode));
+    const findings = await withResponseSignal(response, (signal) => readDailyAnalyticsFindings(context, house.id, signal));
     response.setHeader("cache-control", "no-store");
-    response.json({
-      snapshot: stored?.snapshot ?? null,
-      status: {
-        state: stored?.lastError
-          ? "failed"
-          : staleAlgorithm
-            ? "stale-algorithm"
-            : stored?.snapshot
-              ? "ready"
-              : "pending",
-        lastAttemptAt: stored?.lastAttemptAt ?? null,
-        lastError: stored?.lastError ?? null,
-        ...(staleAlgorithm && stored?.snapshot
-          ? {
-              expectedAlgorithmVersion: DAILY_ANALYTICS_ALGORITHM_VERSION,
-              actualAlgorithmVersion: stored.snapshot.algorithmVersion,
-            }
-          : {}),
-      },
-    });
+    response.json(findings);
   });
 
   context.app.post(`${context.v2Prefix}/analytics/opening-activity`, async (request, response) => {
@@ -298,14 +286,7 @@ export function registerAnalyticsRoutes(context: AnalyticsRouteContext): () => v
   });
   context.app.post(`${context.v2Prefix}/analytics/calendar-comparison`, async (request, response) => {
     const input = calendarComparisonRequest(request.body);
-    const activeDataMode = context.database.isRealDataMode() ? "live" : "demo";
-    if (input.dataMode !== activeDataMode) {
-      throw new HttpError(
-        409,
-        "ANALYTICS_DATA_MODE_MISMATCH",
-        `This local database is in ${activeDataMode} mode; cross-mode analytics queries are not allowed`,
-      );
-    }
+    requireAnalyticsDataMode(context.database, input.dataMode);
     const house = context.database.getHouse(input.houseId);
     const access = context.visibility(response);
     if (!house || !access.house(house.id)) {
@@ -343,17 +324,21 @@ export function registerAnalyticsRoutes(context: AnalyticsRouteContext): () => v
       );
     }
     const startedAt = performance.now();
-    const result = await context.analyticsWorkLimiter.run(
+    const result = await withResponseSignal(response, (signal) => context.analyticsWorkLimiter.run(
       "calendar-comparison",
-      () => compareCalendarPeriods({
+      async () => compareCalendarPeriods({
         request: input,
         house,
         sensors,
         definition,
         telemetryReader: context.telemetryReader,
         evaluatedAt: new Date().toISOString(),
+        signal,
+        ...await analyticsMeasurementReadOptions(context, signal),
       }),
-    );
+      signal,
+    ));
+    requireAnalyticsDataMode(context.database, input.dataMode);
     response.setHeader("cache-control", "no-store");
     response.setHeader(
       "server-timing",
@@ -409,9 +394,11 @@ export function registerAnalyticsRoutes(context: AnalyticsRouteContext): () => v
     path: string,
     kind: "thermal-isolation" | "moisture-response" | "home-performance",
   ) => {
-    context.app.get(`${context.v2Prefix}${path}`, (request, response) => {
+    context.app.get(`${context.v2Prefix}${path}`, async (request, response) => {
       const startedAt = performance.now();
-      const result = context.derivedAnalytics.read(derivedInput(request, response, kind));
+      const input = derivedInput(request, response, kind);
+      await withResponseSignal(response, (signal) => analyticsMeasurementReadOptions(context, signal));
+      const result = context.derivedAnalytics.read(input);
       response.setHeader("cache-control", "private, no-store");
       response.setHeader(
         "server-timing",
@@ -419,8 +406,10 @@ export function registerAnalyticsRoutes(context: AnalyticsRouteContext): () => v
       );
       response.json(result);
     });
-    context.app.post(`${context.v2Prefix}${path}`, requireNonGuest, (request, response) => {
-      const result = context.derivedAnalytics.refresh(derivedInput(request, response, kind));
+    context.app.post(`${context.v2Prefix}${path}`, requireNonGuest, async (request, response) => {
+      const input = derivedInput(request, response, kind);
+      await withResponseSignal(response, (signal) => analyticsMeasurementReadOptions(context, signal));
+      const result = context.derivedAnalytics.refresh(input);
       response.setHeader("cache-control", "private, no-store");
       response.status(202).json(result);
     });

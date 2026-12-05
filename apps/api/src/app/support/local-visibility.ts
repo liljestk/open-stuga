@@ -80,8 +80,8 @@ export class LocalVisibility {
   sensor(sensorId: string): boolean {
     const cached = this.#sensorAccess.get(sensorId);
     if (cached !== undefined) return cached;
-    const sensor = this.database.getSensor(sensorId);
-    const allowed = Boolean(sensor && this.house(sensor.houseId));
+    const houseId = this.database.sensorHouseId(sensorId);
+    const allowed = houseId !== null && this.house(houseId);
     this.#sensorAccess.set(sensorId, allowed);
     return allowed;
   }

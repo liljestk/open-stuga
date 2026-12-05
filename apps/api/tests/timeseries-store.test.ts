@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { PGlite } from "@electric-sql/pglite";
 import {
   buildBaseSchemaSql,
   buildContinuousAggregateSql,
@@ -8,6 +9,33 @@ import {
 import { FakePool, FROM, TO, queryResult, storeFor } from "./timeseries-store-test-support.js";
 
 describe("time-series schema", () => {
+  it("keeps the archive generation across startup and creates a fresh one when the marker row is omitted", async () => {
+    const database = new PGlite();
+    try {
+      const [schema, ...statements] = buildBaseSchemaSql("telemetry");
+      const generationSql = statements.filter((sql) => sql.includes('"stugu_archive_generation"'));
+      const initializeGeneration = async () => {
+        for (const statement of generationSql) await database.exec(statement);
+        const result = await database.query<{ generation: string }>(
+          "SELECT generation::text FROM telemetry.stugu_archive_generation WHERE id = 1",
+        );
+        return result.rows[0]?.generation;
+      };
+
+      await database.exec(schema!);
+      const original = await initializeGeneration();
+      expect(original).toMatch(/^[0-9a-f-]{36}$/u);
+      expect(await initializeGeneration()).toBe(original);
+      // Stugu's logical backup includes the table definition without its row.
+      await database.exec("DELETE FROM telemetry.stugu_archive_generation");
+      const restored = await initializeGeneration();
+      expect(restored).toMatch(/^[0-9a-f-]{36}$/u);
+      expect(restored).not.toBe(original);
+    } finally {
+      await database.close();
+    }
+  });
+
   it("creates append-only raw tables with time-inclusive idempotency keys and no data expiry", () => {
     const sql = buildBaseSchemaSql("telemetry").join("\n");
     expect(sql).toContain("PRIMARY KEY (sensor_id, metric, observed_at, source)");
@@ -54,6 +82,137 @@ describe("time-series schema", () => {
 });
 
 describe("TimeseriesStore", () => {
+  it("writes and corrects each measurement identity independently on a prepared archive", async () => {
+    const database = new PGlite();
+    try {
+      for (const sql of buildBaseSchemaSql("telemetry")) await database.exec(sql);
+      const pool = new FakePool(async ({ text, values }) => {
+        const result = await database.query<Record<string, unknown>>(text, values);
+        return queryResult(result.rows, result.affectedRows);
+      });
+      const store = storeFor(pool);
+      const sample = {
+        sensorId: "sensor-1", timestamp: FROM, source: "api", quality: "good", metric: "temperature", value: 19, canonicalUnit: "°C",
+      };
+      const verified = { ...sample, value: 21, dataMode: "live" as const, recordedAt: FROM };
+      expect(await store.upsertMeasurementSamples([sample])).toEqual({ attempted: 1, affected: 1 });
+      await database.exec(`ALTER TABLE telemetry.measurement_samples
+        ADD CONSTRAINT measurement_samples_mode_identity UNIQUE NULLS NOT DISTINCT (sensor_id, metric, observed_at, source, data_mode),
+        DROP CONSTRAINT measurement_samples_pkey`);
+      store.invalidateInitialization();
+      expect(await store.upsertMeasurementSamples([sample, verified])).toEqual({ attempted: 2, affected: 1 });
+      expect(await store.upsertMeasurementSamples([sample, verified])).toEqual({ attempted: 2, affected: 0 });
+      expect(await store.upsertMeasurementSamples([{ ...sample, value: 20 }])).toMatchObject({ affected: 1 });
+      expect(await store.upsertMeasurementSamples([{ ...verified, value: 22, recordedAt: TO }])).toMatchObject({ affected: 1 });
+      expect((await database.query(`SELECT value, data_mode FROM telemetry.measurement_samples
+          ORDER BY data_mode NULLS FIRST`)).rows).toEqual([
+        { value: 20, data_mode: null }, { value: 22, data_mode: "live" },
+      ]);
+      expect(await store.measurementWindow({ sensorIds: [sample.sensorId], metrics: [sample.metric], from: FROM, to: TO, dataMode: "live" }))
+        .toMatchObject([{ value: 22, dataMode: "live", recordedAt: TO }]);
+      const later = { ...sample, timestamp: TO, value: 23 };
+      await store.upsertMeasurementSamples([later, { ...sample, value: 30 }]);
+      const query = { sensorId: sample.sensorId, metric: sample.metric, from: FROM, to: TO };
+      expect(await store.measurementHistory({ ...query, limit: 1, before: { timestamp: TO, source: sample.source } }))
+        .toMatchObject([{ timestamp: FROM, value: 22 }]);
+      expect(await store.measurementHistoryBucketed({ ...query, bucketSeconds: 3600, includeMetadata: false }))
+        .toMatchObject([{ timestamp: FROM, value: 22 }, { timestamp: TO, value: 23 }]);
+      const power = { ...sample, metric: "power", canonicalUnit: "W", value: 310 };
+      await store.upsertMeasurementSamples([power, { ...power, dataMode: "live", quality: "stale", value: 225 }]);
+      expect(await store.measurementBoundarySamples({ ...query, metric: "power", from: TO, qualities: ["good"] })).toEqual([]);
+      expect(pool.queries.filter(({ text }) => text.includes("pg_index definition"))).toHaveLength(2);
+    } finally {
+      await database.close();
+    }
+  });
+
+  it("preserves verified payload and mode on archive retries and enriches rows from old writers", async () => {
+    const database = new PGlite();
+    try {
+      const schemaSql = buildBaseSchemaSql("telemetry");
+      for (const sql of schemaSql.filter((sql) => !sql.includes("data_mode") && !sql.includes("Persist verified mode"))) {
+        await database.exec(sql);
+      }
+      await database.exec(`INSERT INTO telemetry.measurement_samples
+        (sensor_id, metric, observed_at, source, value, canonical_unit, quality)
+        VALUES ('sensor-1', 'temperature', '${FROM}', 'api', 21, '°C', 'good')`);
+      for (const sql of schemaSql) await database.exec(sql);
+      const pool = new FakePool(async ({ text, values }) => {
+        const result = await database.query<Record<string, unknown>>(text, values);
+        return queryResult(result.rows, result.affectedRows);
+      });
+      const store = storeFor(pool);
+      const key = { sensorId: "sensor-1", timestamp: FROM, source: "api", quality: "good" };
+      const measurement = { ...key, metric: "temperature", value: 21, canonicalUnit: "°C" };
+      const reading = { ...key, temperature: 21, humidity: 42, battery: null };
+      const outdoor = {
+        houseId: "house-1", locationKey: "location-1", timestamp: FROM, source: "mock",
+        temperatureC: 5, fetchedAt: TO, stationId: null, stationName: null,
+      };
+      const modes = async () => (await database.query(`
+        SELECT data_mode FROM telemetry.measurement_samples
+        UNION ALL SELECT data_mode FROM telemetry.legacy_readings
+        UNION ALL SELECT data_mode FROM telemetry.outdoor_temperature_samples
+      `)).rows;
+
+      expect(await modes()).toEqual([{ data_mode: null }]);
+      expect(await store.upsertMeasurementSamples([{ ...measurement, dataMode: "live", recordedAt: TO }]))
+        .toMatchObject({ affected: 1 });
+      expect(await store.upsertMeasurementSamples([measurement])).toMatchObject({ affected: 0 });
+      expect(await store.upsertMeasurementSamples([{ ...measurement, value: 29 }]))
+        .toMatchObject({ affected: 0 });
+      await expect(store.upsertMeasurementSamples([{ ...measurement, value: 29, dataMode: "demo" }]))
+        .rejects.toThrow("Invalid archive data mode for telemetry source");
+      await store.upsertMeasurementSamples([
+        { ...measurement, timestamp: TO, source: "mock", value: 15, dataMode: "demo" },
+        { ...measurement, timestamp: TO, value: 30 },
+      ]);
+      const window = { sensorIds: [key.sensorId], metrics: [measurement.metric], from: FROM, to: TO, limit: 1 };
+      expect(await store.measurementWindow({ ...window, dataMode: "live" }))
+        .toMatchObject([{ timestamp: FROM, value: 21, dataMode: "live", recordedAt: TO }]);
+      expect(await store.measurementWindow({ ...window, dataMode: "demo" }))
+        .toMatchObject([{ timestamp: TO, value: 15, dataMode: "demo" }]);
+      await store.upsertLegacyReadings([{ ...reading, dataMode: "live" }]);
+      expect(await store.upsertLegacyReadings([{ ...reading, temperature: 29 }])).toMatchObject({ affected: 0 });
+      await store.upsertLegacyReadings([{ ...reading, temperature: 22, dataMode: "live" }]);
+      await store.upsertOutdoorTemperatureSamples([{ ...outdoor, dataMode: "demo" }]);
+      expect(await store.upsertOutdoorTemperatureSamples([{ ...outdoor, temperatureC: 29 }])).toMatchObject({ affected: 0 });
+      await store.upsertOutdoorTemperatureSamples([{ ...outdoor, temperatureC: 6, dataMode: "demo" }]);
+      expect((await modes()).map(({ data_mode }) => data_mode).sort())
+        .toEqual(["demo", "demo", "live", "live", null]);
+      expect((await database.query("SELECT temperature_c FROM telemetry.legacy_readings")).rows)
+        .toEqual([{ temperature_c: 22 }]);
+      expect((await database.query("SELECT temperature_c FROM telemetry.outdoor_temperature_samples")).rows)
+        .toEqual([{ temperature_c: 6 }]);
+      await expect(database.exec("UPDATE telemetry.legacy_readings SET data_mode = NULL"))
+        .rejects.toThrow("Verified archive telemetry mode and source are immutable");
+      await expect(database.exec("UPDATE telemetry.outdoor_temperature_samples SET source = 'api'"))
+        .rejects.toThrow("Verified archive telemetry mode and source are immutable");
+      await store.upsertOutdoorTemperatureSamples([
+        { ...outdoor, source: "api", temperatureC: 7, dataMode: "live" },
+        { ...outdoor, source: "api", timestamp: TO, temperatureC: -20 },
+      ]);
+      const forecastBoundary = { houseId: outdoor.houseId, locationKey: outdoor.locationKey, from: FROM, to: TO, limit: 1 };
+      expect(await store.outdoorTemperatureHistory(forecastBoundary))
+        .toMatchObject([{ timestamp: TO, temperatureC: -20 }]);
+      expect(await store.outdoorTemperatureHistory({ ...forecastBoundary, dataMode: "live" }))
+        .toMatchObject([{ timestamp: FROM, temperatureC: 7, dataMode: "live" }]);
+      expect(await store.outdoorTemperatureHistory({ ...forecastBoundary, dataMode: "demo" }))
+        .toMatchObject([{ timestamp: FROM, temperatureC: 6, dataMode: "demo" }]);
+      const correctionRecordedAt = "2024-01-02T00:15:00.000Z";
+      expect(await store.upsertMeasurementSamples([{
+        ...measurement, value: 23, dataMode: "live", recordedAt: correctionRecordedAt,
+      }])).toMatchObject({ affected: 1 });
+      expect(await store.measurementWindow({ ...window, dataMode: "live" }))
+        .toMatchObject([{ timestamp: FROM, value: 23, recordedAt: correctionRecordedAt }]);
+      await database.query(`UPDATE telemetry.measurement_samples SET value = 22 WHERE observed_at = $1::TIMESTAMPTZ`, [FROM]);
+      expect(await store.measurementWindow({ ...window, dataMode: "live" }))
+        .toMatchObject([{ timestamp: FROM, value: 22, recordedAt: null }]);
+    } finally {
+      await database.close();
+    }
+  });
+
   it("initializes a complete plain-PostgreSQL fallback when Timescale is unavailable", async () => {
     const pool = new FakePool();
     const store = storeFor(pool);
@@ -300,19 +459,19 @@ describe("TimeseriesStore", () => {
 
     expect(result).toEqual({ attempted: 2, affected: 2 });
     const insert = pool.queries.find(({ text }) => text.includes("INSERT INTO"))!;
-    expect(insert.text).toContain("VALUES ($1, $2, $3, $4, $5, $6, $7, $8), ($9, $10, $11, $12, $13, $14, $15, $16)");
+    expect(insert.text).toContain("VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10), ($11, $12, $13, $14, $15, $16, $17, $18, $19, $20)");
     expect(insert.text).toContain('ON CONFLICT ("sensor_id", "metric", "observed_at", "source") DO UPDATE');
     expect(insert.text).toContain("IS DISTINCT FROM");
     expect(insert.text).toContain("measurement_ordered_rollup_generations");
     expect(insert.text).toContain("GREATEST(dirty.current_seq, generation.current_seq)");
-    expect(insert.text).toContain("day.metric = ANY($17::TEXT[])");
+    expect(insert.text).toContain("day.metric = ANY($21::TEXT[])");
     expect(insert.text).toContain("dirty.day_start = day.day_start");
     expect(insert.text).not.toContain("sensor-1");
-    expect(insert.values).toHaveLength(17);
+    expect(insert.values).toHaveLength(21);
     expect(insert.values.slice(0, 7)).toEqual([
       "sensor-1", "temperature", "2026-07-18T08:00:00.000Z", "home-assistant", 20.5, "°C", "good",
     ]);
-    expect(insert.values[16]).toEqual([]);
+    expect(insert.values[20]).toEqual([]);
   });
 
   it("maps timestamps consistently and bounds latest/history queries with parameters", async () => {
@@ -489,11 +648,52 @@ describe("TimeseriesStore", () => {
     ]);
 
     const query = pool.queries.find(({ text }) => text.includes("WITH requested_metrics AS"))!;
-    expect(query.values).toEqual(["sensor-1", ["temperature", "humidity"], FROM, TO, 15, 250, "5 minutes"]);
+    expect(query.values).toEqual(["sensor-1", ["temperature", "humidity"], FROM, TO, 15, 250, false, "5 minutes"]);
     expect(query.text).toContain("measurement_analytics_v2_5m");
     expect(query.text).toContain("quality IN ('good', 'estimated') AND sample.source <> 'replay'");
     expect(query.text).toContain("CASE quality WHEN 'estimated' THEN 0.25 ELSE 1.0 END");
     expect(query.text).toContain("ROW_NUMBER() OVER (PARTITION BY metric ORDER BY observed_at DESC)");
+  });
+
+  it("uses canonical samples for thermal weights and complete fixed buckets on prepared archives", async () => {
+    const db = new PGlite();
+    try {
+      await db.exec(`CREATE SCHEMA telemetry;
+        CREATE TABLE telemetry.measurement_samples (
+          sensor_id text, metric text, observed_at timestamptz, source text, quality text, canonical_unit text,
+          value double precision, data_mode text,
+          UNIQUE NULLS NOT DISTINCT (sensor_id, metric, observed_at, source, data_mode));
+        INSERT INTO telemetry.measurement_samples VALUES
+          ('sensor','temperature','2026-07-18T08:00Z','api','good','°C',20,'live'),
+          ('sensor','temperature','2026-07-18T08:00Z','api','good','°C',39,NULL),
+          ('sensor','temperature','2026-07-18T08:01Z','api','estimated','°C',24,'live'),
+          ('sensor','temperature','2026-07-18T08:02Z','api','stale','°C',26,'live'),
+          ('sensor','temperature','2026-07-18T08:02Z','api','good','°C',15,NULL),
+          ('sensor','temperature','2026-07-18T08:03Z','mock','good','°C',30,'demo'),
+          ('sensor','temperature','2026-07-18T08:05Z','replay','good','°C',35,'demo'),
+          ('sensor','temperature','2026-07-18T08:06Z','api','good','°C',18,NULL),
+          ('sensor','temperature','2026-07-18T08:10Z','api','good','°C',12,'live'),
+          ('sensor','humidity','2026-07-18T08:00Z','api','good','%',50,'live');`);
+      const store = storeFor(new FakePool(async ({ text, values }) => queryResult(
+        (await db.query<Record<string, unknown>>(text, values)).rows,
+      )));
+      const series = { sensorId: "sensor", from: "2026-07-18T08:00:00Z", to: "2026-07-18T08:05:00Z" };
+      const thermal = await store.thermalMeasurementHistory({ ...series, metrics: ["temperature", "humidity"],
+        bucketMinutes: 5, limitPerMetric: 1, excludeSynthetic: true });
+      expect(thermal).toMatchObject([
+        { metric: "humidity", value: 50, quality: "good" },
+        { metric: "temperature", value: 20.8, quality: "good" },
+      ]);
+      expect(await store.measurementBuckets({ ...series, metric: "temperature", bucket: "5m" })).toMatchObject([
+        { bucketStart: "2026-07-18T08:00:00.000Z", sampleCount: 4, average: 25, minimum: 20, maximum: 30 },
+        { bucketStart: "2026-07-18T08:05:00.000Z", sampleCount: 2, average: 26.5, minimum: 18, maximum: 35 },
+      ]);
+      const insideBucket = await store.measurementBuckets({ ...series, from: "2026-07-18T08:01:00Z",
+        metric: "temperature", bucket: "5m", limit: 1 });
+      expect(insideBucket).toMatchObject([{ bucketStart: "2026-07-18T08:05:00.000Z", sampleCount: 2 }]);
+    } finally {
+      await db.close();
+    }
   });
 
   it("aggregates generic history buckets in one bounded database query", async () => {

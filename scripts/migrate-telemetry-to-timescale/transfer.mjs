@@ -27,11 +27,12 @@ import {
   quoteSqliteIdentifier,
 } from ".././sqlite-snapshot-utils.mjs";
 
-import { MANIFEST_VERSION, PREFLIGHT_SEMANTICS_VERSION, SOURCE_TABLES, TARGET_PRIMARY_KEYS, TARGET_TABLES, destinationTimestampKey, q } from "./configuration.mjs";
+import { MANIFEST_VERSION, PREFLIGHT_SEMANTICS_VERSION, SOURCE_LINEAGE, SOURCE_TABLES, TARGET_TABLES, TRANSFER_LINEAGE_VERSION, destinationKey, destinationTimestampKey, q } from "./configuration.mjs";
 
 import { finiteNumber } from "./destination-schema.mjs";
 
 import { inventoryTelemetrySource, readManifest, sourceBlockers, writeManifest } from "./source-state.mjs";
+import { verifiedDataMode } from "./lineage.mjs";
 
 export function textValue(value, label, nullable = false) {
   if (nullable && value === null) return null;
@@ -93,6 +94,8 @@ export function mapRows(table, rows) {
     canonical_unit: textValue(row.canonical_unit, "canonical_unit"),
     quality: textValue(row.quality, "quality"),
     metadata: {},
+    data_mode: verifiedDataMode(table, row),
+    recorded_at: nullableTimestampValue(row.recorded_at ?? null, "recorded_at"),
   }));
   if (table === "readings") return rows.map((row) => ({
     sensor_id: textValue(row.sensor_id, "sensor_id"),
@@ -103,6 +106,7 @@ export function mapRows(table, rows) {
     battery_pct: finiteNumber(row.battery, "battery", true),
     quality: textValue(row.quality, "quality"),
     metadata: {},
+    data_mode: verifiedDataMode(table, row),
   }));
   if (table === "outdoor_temperature_samples") return rows.map((row) => ({
     house_id: textValue(row.house_id, "house_id"),
@@ -116,6 +120,7 @@ export function mapRows(table, rows) {
     // Keep the original JSON text until PostgreSQL casts it to JSONB. Parsing
     // through JavaScript would round high-precision JSON numbers.
     conditions_json: textValue(row.conditions_json ?? null, "conditions_json", true),
+    data_mode: verifiedDataMode(table, row),
   }));
   if (table === "electricity_price_points") return rows.map((row) => ({
     property_id: textValue(row.property_id, "property_id"),
@@ -259,11 +264,11 @@ export function fetchSourceBatch(database, table, cursor, batchSize) {
 export function recordDefinition(table) {
   return {
     measurement_samples: `sensor_id text, metric text, observed_at timestamptz, source text, value double precision,
-      canonical_unit text, quality text, metadata jsonb`,
+      canonical_unit text, quality text, metadata jsonb, data_mode text, recorded_at timestamptz`,
     readings: `sensor_id text, observed_at timestamptz, source text, temperature_c double precision,
-      relative_humidity_pct double precision, battery_pct double precision, quality text, metadata jsonb`,
+      relative_humidity_pct double precision, battery_pct double precision, quality text, metadata jsonb, data_mode text`,
     outdoor_temperature_samples: `house_id text, location_key text, observed_at timestamptz, source text,
-      temperature_c double precision, fetched_at timestamptz, station_id text, station_name text, conditions_json text`,
+      temperature_c double precision, fetched_at timestamptz, station_id text, station_name text, conditions_json text, data_mode text`,
     electricity_price_points: `property_id text, starts_at timestamptz, source text, ends_at timestamptz,
       raw_price_cents_per_kwh double precision, margin_cents_per_kwh double precision,
       fetched_at timestamptz, metadata jsonb`,
@@ -285,12 +290,14 @@ export function recordDefinition(table) {
 
 export function targetColumns(table) {
   return {
-    measurement_samples: ["sensor_id", "metric", "observed_at", "source", "value", "canonical_unit", "quality", "metadata"],
+    measurement_samples: [
+      "sensor_id", "metric", "observed_at", "source", "value", "canonical_unit", "quality", "metadata", "data_mode", "recorded_at",
+    ],
     readings: [
-      "sensor_id", "observed_at", "source", "temperature_c", "relative_humidity_pct", "battery_pct", "quality", "metadata",
+      "sensor_id", "observed_at", "source", "temperature_c", "relative_humidity_pct", "battery_pct", "quality", "metadata", "data_mode",
     ],
     outdoor_temperature_samples: [
-      "house_id", "location_key", "observed_at", "source", "temperature_c", "fetched_at", "station_id", "station_name", "metadata",
+      "house_id", "location_key", "observed_at", "source", "temperature_c", "fetched_at", "station_id", "station_name", "metadata", "data_mode",
     ],
     electricity_price_points: [
       "property_id", "starts_at", "source", "ends_at", "raw_price_cents_per_kwh", "margin_cents_per_kwh",
@@ -312,8 +319,8 @@ export function targetColumns(table) {
   }[table];
 }
 
-export function mutableColumns(table) {
-  const key = new Set(TARGET_PRIMARY_KEYS[table]);
+export function mutableColumns(table, options) {
+  const key = new Set(destinationKey(table, options));
   return targetColumns(table).filter((column) => !key.has(column));
 }
 
@@ -328,28 +335,50 @@ export function targetProjection(table, alias) {
   }).join(", ");
 }
 
-export async function upsertBatch(client, schema, table, payload) {
+export async function upsertBatch(client, table, { schema, measurementModeIdentities, payload }) {
   const columns = targetColumns(table);
+  const key = destinationKey(table, { measurementModeIdentities });
   const sql = `
-    INSERT INTO ${q(schema)}.${q(TARGET_TABLES[table])} (${columns.map(q).join(", ")})
+    INSERT INTO ${q(schema)}.${q(TARGET_TABLES[table])} AS destination (${columns.map(q).join(", ")})
     SELECT ${targetProjection(table, "incoming")}
     FROM jsonb_to_recordset($1::jsonb) AS incoming(${recordDefinition(table)})
-    ON CONFLICT (${TARGET_PRIMARY_KEYS[table].map(q).join(", ")})
-    DO NOTHING
+    ON CONFLICT (${key.map(q).join(", ")})
+    ${lineageConflictAction(table, { measurementModeIdentities, payload, key })}
   `;
   await client.query(sql, [JSON.stringify(payload)]);
 }
 
-export function payloadComparison(table, actual = "actual", expected = "expected") {
-  return mutableColumns(table)
-    .map((column) => `${actual}.${q(column)} IS NOT DISTINCT FROM ${expected}.${q(column)}`)
+function lineageConflictAction(table, { measurementModeIdentities, payload, key }) {
+  const columns = (SOURCE_LINEAGE[table]?.columns ?? []).filter((column) => !key.includes(column));
+  if (!columns.some((column) => payload.some((row) => row[column] != null))) return "DO NOTHING";
+  const assignment = columns.map(q)
+    .map((field) => `${field} = coalesce(destination.${field}, excluded.${field})`).join(", ");
+  const missing = columns.map(q)
+    .map((field) => `(destination.${field} IS NULL AND excluded.${field} IS NOT NULL)`).join(" OR ");
+  return `DO UPDATE SET ${assignment}
+    WHERE (${missing}) AND ${payloadComparison(table, {
+      actual: "destination", expected: "excluded", allowMissingDestinationLineage: true, measurementModeIdentities,
+    })}`;
+}
+
+export function payloadComparison(table, { actual = "actual", expected = "expected", allowMissingDestinationLineage = false, measurementModeIdentities } = {}) {
+  const lineage = SOURCE_LINEAGE[table]?.columns ?? [];
+  return mutableColumns(table, { measurementModeIdentities })
+    .map((column) => {
+      const field = q(column);
+      const equal = `${actual}.${field} IS NOT DISTINCT FROM ${expected}.${field}`;
+      if (!lineage.includes(column)) return equal;
+      const missing = allowMissingDestinationLineage ? ` OR ${actual}.${field} IS NULL` : "";
+      return `(${equal} OR ${expected}.${field} IS NULL${missing})`;
+    })
     .join(" AND ");
 }
 
-export async function verifyBatch(client, schema, table, payload) {
+export async function verifyBatch(client, table, { schema, measurementModeIdentities, payload }) {
   if (payload.length === 0) return { expectedRows: 0, foundRows: 0, matchingRows: 0, minimumTime: null, maximumTime: null };
-  const keyJoin = TARGET_PRIMARY_KEYS[table]
-    .map((column) => `actual.${q(column)} = expected.${q(column)}`)
+  const key = destinationKey(table, { measurementModeIdentities });
+  const keyJoin = key
+    .map((column) => `actual.${q(column)} ${column === "data_mode" ? "IS NOT DISTINCT FROM" : "="} expected.${q(column)}`)
     .join(" AND ");
   const timeColumn = table === "electricity_price_points" ? "starts_at" : "observed_at";
   const result = await client.query(`
@@ -359,10 +388,10 @@ export async function verifyBatch(client, schema, table, payload) {
       SELECT ${targetProjection(table, "source_rows")} FROM source_rows
     )
     SELECT COUNT(*)::bigint AS expected_rows,
-           COUNT(actual.${q(TARGET_PRIMARY_KEYS[table][0])})::bigint AS found_rows,
+           COUNT(actual.${q(key[0])})::bigint AS found_rows,
            COUNT(*) FILTER (
-             WHERE actual.${q(TARGET_PRIMARY_KEYS[table][0])} IS NOT NULL
-               AND ${payloadComparison(table)}
+             WHERE actual.${q(key[0])} IS NOT NULL
+               AND ${payloadComparison(table, { measurementModeIdentities })}
            )::bigint AS matching_rows,
            MIN(expected.${q(timeColumn)}) AS minimum_time,
            MAX(expected.${q(timeColumn)}) AS maximum_time
@@ -389,6 +418,18 @@ export function assertVerified(table, verification) {
 }
 
 export async function migrateTables(client, database, options, manifest, interrupted) {
+  if (manifest.transferLineageVersion !== TRANSFER_LINEAGE_VERSION) {
+    for (const table of Object.keys(SOURCE_LINEAGE)) {
+      const lineage = manifest.inventory[table]?.lineage;
+      if (lineage && lineage.demoRows + lineage.liveRows + lineage.recordedRows > 0) delete manifest.progress[table];
+    }
+    delete manifest.verification;
+    delete manifest.aggregateRefresh;
+    delete manifest.completedAt;
+    manifest.state = "migrating";
+    manifest.transferLineageVersion = TRANSFER_LINEAGE_VERSION;
+    writeManifest(options.checkpoint, manifest);
+  }
   for (const table of Object.keys(SOURCE_TABLES)) {
     const sourceDetails = manifest.inventory[table];
     manifest.progress[table] ??= { cursor: null, rowsProcessed: 0, batches: 0, complete: false };
@@ -410,8 +451,8 @@ export async function migrateTables(client, database, options, manifest, interru
       const payload = mapRows(table, batch.rows);
       await client.query("BEGIN");
       try {
-        await upsertBatch(client, options.schema, table, payload);
-        const verification = await verifyBatch(client, options.schema, table, payload);
+        await upsertBatch(client, table, { ...options, payload });
+        const verification = await verifyBatch(client, table, { ...options, payload });
         assertVerified(table, verification);
         await client.query("COMMIT");
       } catch (error) {
@@ -436,7 +477,7 @@ export async function verifyAllTables(client, database, options, inventory) {
       reports[table] = {
         status: "absent",
         destinationTable: TARGET_TABLES[table],
-        destinationKey: TARGET_PRIMARY_KEYS[table],
+        destinationKey: destinationKey(table, options),
         sourceRows: 0,
         matchedRows: 0,
       };
@@ -452,7 +493,7 @@ export async function verifyAllTables(client, database, options, inventory) {
       const batch = fetchSourceBatch(database, table, cursor, options.batchSize);
       if (batch.rows.length === 0) break;
       cursor = batch.cursor;
-      const verification = await verifyBatch(client, options.schema, table, mapRows(table, batch.rows));
+      const verification = await verifyBatch(client, table, { ...options, payload: mapRows(table, batch.rows) });
       sourceRows += verification.expectedRows;
       foundRows += verification.foundRows;
       matchedRows += verification.matchingRows;
@@ -466,7 +507,7 @@ export async function verifyAllTables(client, database, options, inventory) {
       matchedRows,
       sourceKey: sourceDetails.sourceKey,
       destinationTable: TARGET_TABLES[table],
-      destinationKey: TARGET_PRIMARY_KEYS[table],
+      destinationKey: destinationKey(table, options),
       range: { minimumTime, maximumTime },
     };
     reports[table] = report;
@@ -487,6 +528,9 @@ export async function buildOrLoadManifest(options) {
       throw new Error("The checkpoint belongs to a different SQLite source");
     }
     if (manifest.schema !== options.schema) throw new Error("The checkpoint belongs to a different destination schema");
+    if (Boolean(manifest.measurementModeIdentities) !== Boolean(options.measurementModeIdentities)) {
+      throw new Error("The checkpoint uses a different measurement identity. Use its original flags or a new checkpoint and snapshot.");
+    }
     const snapshotPath = resolve(manifest.snapshot.path);
     if (options.snapshotProvided && snapshotPath !== options.snapshot) {
       throw new Error("The checkpoint belongs to a different SQLite snapshot");
@@ -501,12 +545,13 @@ export async function buildOrLoadManifest(options) {
     try {
       assertSqliteCheck(database, "integrity_check");
       if (manifest.preflightSemanticsVersion !== PREFLIGHT_SEMANTICS_VERSION) {
-        manifest.inventory = inventoryTelemetrySource(database);
+        manifest.inventory = inventoryTelemetrySource(database, options);
         manifest.blockers = sourceBlockers(manifest.inventory);
+        delete manifest.verification;
         manifest.preflightSemanticsVersion = PREFLIGHT_SEMANTICS_VERSION;
         manifest.preflightUpgrade = {
           upgradedAt: new Date().toISOString(),
-          reason: "Re-run destination-key normalization and optional source metadata validation",
+          reason: "Refresh destination-key, optional metadata and source lineage validation",
         };
         writeManifest(options.checkpoint, manifest);
       }
@@ -524,7 +569,7 @@ export async function buildOrLoadManifest(options) {
   const database = openReadOnlySqlite(options.snapshot);
   let inventory;
   try {
-    inventory = inventoryTelemetrySource(database);
+    inventory = inventoryTelemetrySource(database, options);
   } finally {
     database.close();
   }
@@ -536,10 +581,12 @@ export async function buildOrLoadManifest(options) {
     updatedAt: new Date().toISOString(),
     state: blockers.length === 0 ? "ready" : "blocked",
     schema: options.schema,
+    measurementModeIdentities: Boolean(options.measurementModeIdentities),
     source: snapshotDetails.source,
     snapshot: snapshotDetails.snapshot,
     sqliteChecks: snapshotDetails.checks,
     preflightSemanticsVersion: PREFLIGHT_SEMANTICS_VERSION,
+    transferLineageVersion: TRANSFER_LINEAGE_VERSION,
     inventory,
     progress: Object.fromEntries(Object.keys(SOURCE_TABLES).map((table) => [
       table,

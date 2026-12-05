@@ -19,6 +19,7 @@ import type {
   MeasurementDefinition,
 } from "@climate-twin/contracts";
 import { useHomePerformanceQuery } from "../../data/analytics/homePerformanceQuery";
+import { measurementScopeErrorCopy } from "../../data/analytics/measurementScopeError";
 import { useI18n } from "../../i18n";
 import { measurementLabel } from "../../measurements";
 import { DerivedArtifactNotices } from "../../components/DerivedArtifactNotices";
@@ -97,6 +98,23 @@ function issueText(
   });
 }
 
+function visibleEvidence(query: Pick<ReturnType<typeof useHomePerformanceQuery>, "data" | "isLoading">, options: {
+  failure: unknown;
+  canRefresh: boolean;
+  unknownFailure: string;
+}) {
+  const { failure, canRefresh, unknownFailure } = options;
+  const code = failure && typeof failure === "object" && "code" in failure ? failure.code : null;
+  const scopeError = measurementScopeErrorCopy(code, canRefresh);
+  const durable = scopeError ? null : query.data ?? null;
+  const performance = durable?.result ?? null;
+  const loading = query.isLoading && !failure;
+  const partialFailures = performance?.warnings.map((warning) => warning.message.replace(/\.$/u, ""))
+    ?? (failure && !scopeError ? [failure instanceof Error ? failure.message : unknownFailure] : []);
+  const empty = !failure && !loading && !durable;
+  return { durable, performance, loading, partialFailures, scopeError, empty };
+}
+
 export function HomePerformancePanel(props: Readonly<HomePerformancePanelProps>) {
   const { locale, t } = useI18n();
   const canRefresh = props.canRefresh ?? true;
@@ -129,15 +147,13 @@ export function HomePerformancePanel(props: Readonly<HomePerformancePanelProps>)
     });
   }, [query.data, query.error, queryIdentity]);
 
-  const durable = query.data ?? null;
-  const performance = durable?.result ?? null;
   const visibleFailure = query.error
     ?? (settledFailure?.identity === queryIdentity ? settledFailure.error : null);
-  const loading = query.isLoading && !visibleFailure;
-  const partialFailures = performance?.warnings.map((warning) => warning.message)
-    ?? (visibleFailure
-      ? [visibleFailure instanceof Error ? visibleFailure.message : t("performance.partial", { sources: "" })]
-      : []);
+  const { durable, performance, loading, partialFailures, scopeError, empty } = visibleEvidence(query, {
+    failure: visibleFailure,
+    canRefresh,
+    unknownFailure: t("performance.partial", { sources: "" }),
+  });
 
   const number = (value: number, maximumFractionDigits = 1) => new Intl.NumberFormat(locale, {
     maximumFractionDigits,
@@ -215,6 +231,9 @@ export function HomePerformancePanel(props: Readonly<HomePerformancePanelProps>)
       <CircleDashed size={16} aria-hidden="true" />{t("derived.loading")}
     </output>}
     <DerivedArtifactNotices status={durable} hasResult={Boolean(performance)} canRefresh={canRefresh} />
+    {scopeError && <p className="home-performance-notice" role="alert">
+      <Info size={15} aria-hidden="true" />{t(scopeError, { action: t("derived.recalculate") })}
+    </p>}
     {!loading && partialFailures.length > 0 && <p className="home-performance-notice" role="status">
       <Info size={15} aria-hidden="true" />{t("performance.partial", { sources: partialFailures.join(", ") })}
     </p>}
@@ -380,6 +399,6 @@ export function HomePerformancePanel(props: Readonly<HomePerformancePanelProps>)
       </details>
     </div>}
 
-    {!loading && !performance && <p className="home-performance-empty">{t("performance.noData")}</p>}
+    {empty && <p className="home-performance-empty">{t("performance.noData")}</p>}
   </section>;
 }

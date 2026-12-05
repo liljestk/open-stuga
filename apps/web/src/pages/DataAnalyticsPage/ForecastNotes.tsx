@@ -8,8 +8,16 @@ import { useI18n } from "../../i18n";
 export function ForecastNotes({
   evaluations,
   sensors,
-}: Readonly<{ evaluations: Record<string, MeasurementForecastEvaluation>; sensors: readonly Sensor[] }>) {
+  blockingIssue,
+}: Readonly<{
+  evaluations: Record<string, MeasurementForecastEvaluation>;
+  sensors: readonly Sensor[];
+  blockingIssue?: "storage-unready" | "mode-changed" | null;
+}>) {
   const { locale, t } = useI18n();
+  if (blockingIssue) return <p className="inline-error" role="alert">
+    {t(blockingIssue === "mode-changed" ? "analytics.modeChanged" : "analytics.verifiedStorageUnavailable")}
+  </p>;
   const percent = new Intl.NumberFormat(locale, { style: "percent", maximumFractionDigits: 0 });
   const notes = sensors.flatMap((sensor) => {
     const evaluation = evaluations[sensor.id];

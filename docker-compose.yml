@@ -308,6 +308,7 @@ services:
       # SQLite is the crash-safe local outbox, so ingestion can buffer during a
       # TimeDB outage. Set true only when strict TimeDB startup is preferred.
       TIMESERIES_REQUIRED: ${TIMESERIES_REQUIRED:-false}
+      ANALYTICS_MEASUREMENT_LINEAGE: ${ANALYTICS_MEASUREMENT_LINEAGE:-compatibility}
       TIMESERIES_HOST: timescaledb
       TIMESERIES_PORT: "5432"
       TIMESERIES_DATABASE: ${TIMESERIES_DATABASE:-stuga}

@@ -13,7 +13,6 @@ import type {
 import { integrationStatusSignature } from "@climate-twin/contracts";
 import { HttpError } from "../../http-error.js";
 import { LruTtlCache } from "../../cache.js";
-import type { ClimateDatabase } from "../../db.js";
 import type { TelemetryBus } from "../../events.js";
 import {
   IncompleteTelemetryHistoryError,
@@ -21,16 +20,17 @@ import {
 } from "../../timeseries/read-facade.js";
 import type { WeatherEventBroker } from "../../weather/events.js";
 import type { AnalyticsWorkLimiter } from "../work-limiter.js";
+import { requireAnalyticsDataMode, withAnalyticsDataMode } from "../data-mode.js";
+import { analyticsMeasurementReadOptions, type AnalyticsMeasurementStorage } from "../query/measurement-lineage.js";
 import {
   getHomeMonitoringCollection,
   getHomeMonitoringDetail,
   loadHomeMonitoringHistory,
 } from "./service.js";
 
-interface HomeMonitoringRouteContext {
+interface HomeMonitoringRouteContext extends AnalyticsMeasurementStorage {
   app: express.Express;
   v2Prefix: string;
-  database: ClimateDatabase;
   telemetryReader: HybridTelemetryReader;
   bus: TelemetryBus;
   analyticsWorkLimiter: AnalyticsWorkLimiter;
@@ -142,14 +142,7 @@ export function registerHomeMonitoringRoutes(context: HomeMonitoringRouteContext
 
   context.app.get(`${context.v2Prefix}/monitoring/houses`, async (request, response) => {
     const requestedDataMode = dataMode(request.query.dataMode);
-    const activeDataMode = context.database.isRealDataMode() ? "live" : "demo";
-    if (requestedDataMode !== activeDataMode) {
-      throw new HttpError(
-        409,
-        "ANALYTICS_DATA_MODE_MISMATCH",
-        `This local database is in ${activeDataMode} mode; cross-mode monitoring queries are not allowed`,
-      );
-    }
+    requireAnalyticsDataMode(context.database, requestedDataMode);
     const access = context.visibility(response);
     const scopes = context.database.listHouses()
       .filter((house) => access.house(house.id))
@@ -161,6 +154,7 @@ export function registerHomeMonitoringRoutes(context: HomeMonitoringRouteContext
     const authorization = context.streamAuthorizationFingerprint(request, response) ?? "bootstrap";
     const key = `monitoring:collection:${cacheKey([
       requestedDataMode,
+      context.config.analyticsMeasurementLineage,
       authorization,
       scopes.map((scope) => [
         scope.house.id,
@@ -171,17 +165,23 @@ export function registerHomeMonitoringRoutes(context: HomeMonitoringRouteContext
     const hit = collectionCache.has(key);
     const coalesced = !hit && collectionCache.isLoading(key);
     const startedAt = performance.now();
-    const result = await collectionCache.getOrLoad(key, () => {
-      const evaluatedAt = new Date().toISOString();
-      return getHomeMonitoringCollection({
-        database: context.database,
-        latestMeasurements: (houseId) => context.cachedLatestMeasurements(houseId),
-        integrationStatus: (houseId) => context.integrationStatusForHouse(houseId),
-        latestWeather: (houseId) => context.weatherEvents.latest(houseId)?.weather ?? null,
-        dataMode: requestedDataMode,
-        evaluatedAt,
-      }, scopes);
-    }, { serveStale: false, ttlMs: CURRENT_STATE_TTL_MS });
+    const result = await withResponseSignal(response, async (requestSignal) => {
+      const readOptions = await analyticsMeasurementReadOptions(context, requestSignal);
+      requireAnalyticsDataMode(context.database, requestedDataMode);
+      return collectionCache.getOrLoad(key, () => {
+        const evaluatedAt = new Date().toISOString();
+        return getHomeMonitoringCollection({
+          database: context.database,
+          latestMeasurements: (houseId) => context.cachedLatestMeasurements(houseId),
+          integrationStatus: (houseId) => context.integrationStatusForHouse(houseId),
+          latestWeather: (houseId) => context.weatherEvents.latest(houseId)?.weather ?? null,
+          dataMode: requestedDataMode,
+          evaluatedAt,
+          ...readOptions,
+        }, scopes);
+      }, { serveStale: false, ttlMs: CURRENT_STATE_TTL_MS, signal: requestSignal });
+    });
+    requireAnalyticsDataMode(context.database, requestedDataMode);
     response.setHeader("cache-control", "private, no-store");
     response.setHeader("x-stugu-cache", hit ? "hit" : coalesced ? "coalesced" : "miss");
     response.setHeader(
@@ -197,14 +197,7 @@ export function registerHomeMonitoringRoutes(context: HomeMonitoringRouteContext
     if (include !== undefined && include !== "insights") {
       throw new HttpError(400, "INVALID_FIELD", "include must be insights");
     }
-    const activeDataMode = context.database.isRealDataMode() ? "live" : "demo";
-    if (requestedDataMode !== activeDataMode) {
-      throw new HttpError(
-        409,
-        "ANALYTICS_DATA_MODE_MISMATCH",
-        `This local database is in ${activeDataMode} mode; cross-mode monitoring queries are not allowed`,
-      );
-    }
+    requireAnalyticsDataMode(context.database, requestedDataMode);
     const houseId = request.params.houseId as string;
     const house = context.database.getHouse(houseId);
     const access = context.visibility(response);
@@ -216,6 +209,7 @@ export function registerHomeMonitoringRoutes(context: HomeMonitoringRouteContext
     const authorization = context.streamAuthorizationFingerprint(request, response) ?? "bootstrap";
     const key = `monitoring:detail:${house.id}:${cacheKey([
       requestedDataMode,
+      context.config.analyticsMeasurementLineage,
       authorization,
       house.updatedAt,
       sensors,
@@ -223,53 +217,63 @@ export function registerHomeMonitoringRoutes(context: HomeMonitoringRouteContext
     const hit = detailCache.has(key);
     const coalesced = !hit && detailCache.isLoading(key);
     const startedAt = performance.now();
-    const result = await withResponseSignal(response, (requestSignal) => detailCache.getOrLoad(key, async (signal) => {
-      const evaluatedAt = new Date().toISOString();
-      const scope = { house, sensors };
-      const historyKey = `monitoring:history:${house.id}:${cacheKey([
-        house.updatedAt,
-        sensors,
-      ])}`;
-      const historyResult = await historyCache.getOrLoad(
-        historyKey,
-        async (historySignal) => {
-          try {
-            return {
-              history: await context.analyticsWorkLimiter.run(
-                "home-monitoring-history",
-                () => loadHomeMonitoringHistory({
-                  database: context.database,
-                  telemetryReader: context.telemetryReader,
-                  scope,
-                  evaluatedAt,
-                  signal: historySignal,
-                }),
-                historySignal,
-              ),
-              warning: null,
-            };
-          } catch (error) {
-            if (error instanceof IncompleteTelemetryHistoryError) return incompleteHistoryResult(error);
-            throw error;
-          }
-        },
-        { serveStale: false, ttlMs: HISTORY_TTL_MS, signal },
-      );
-      return getHomeMonitoringDetail({
-        database: context.database,
-        latestMeasurements: (id) => context.cachedLatestMeasurements(id),
-        integrationStatus: (id) => context.integrationStatusForHouse(id),
-        latestWeather: (id) => context.weatherEvents.latest(id)?.weather ?? null,
-        dataMode: requestedDataMode,
-        evaluatedAt,
-        measurementHistory: historyResult.history,
-        ...(historyResult.warning ? { warnings: [historyResult.warning] } : {}),
-      }, scope);
-    }, {
-      serveStale: false,
-      ttlMs: CURRENT_STATE_TTL_MS,
-      signal: requestSignal,
-    }));
+    const result = await withResponseSignal(response, async (requestSignal) => {
+      const readOptions = await analyticsMeasurementReadOptions(context, requestSignal);
+      requireAnalyticsDataMode(context.database, requestedDataMode);
+      return detailCache.getOrLoad(key, async (signal) => {
+        const evaluatedAt = new Date().toISOString();
+        const scope = { house, sensors };
+        const historyKey = `monitoring:history:${house.id}:${cacheKey([
+          requestedDataMode,
+          readOptions.lineage,
+          house.updatedAt,
+          sensors,
+        ])}`;
+        const historyResult = await historyCache.getOrLoad(
+          historyKey,
+          async (historySignal) => {
+            try {
+              return {
+                history: await context.analyticsWorkLimiter.run(
+                  "home-monitoring-history",
+                  () => loadHomeMonitoringHistory({
+                    database: context.database,
+                    telemetryReader: context.telemetryReader,
+                    scope,
+                    evaluatedAt,
+                    ...withAnalyticsDataMode(readOptions.lineage === "verified" ? requestedDataMode : undefined),
+                    signal: historySignal,
+                  }),
+                  historySignal,
+                ),
+                warning: null,
+              };
+            } catch (error) {
+              if (error instanceof IncompleteTelemetryHistoryError) return incompleteHistoryResult(error);
+              throw error;
+            }
+          },
+          { serveStale: false, ttlMs: HISTORY_TTL_MS, signal },
+        );
+        requireAnalyticsDataMode(context.database, requestedDataMode);
+        return getHomeMonitoringDetail({
+          database: context.database,
+          latestMeasurements: (id) => context.cachedLatestMeasurements(id),
+          integrationStatus: (id) => context.integrationStatusForHouse(id),
+          latestWeather: (id) => context.weatherEvents.latest(id)?.weather ?? null,
+          dataMode: requestedDataMode,
+          evaluatedAt,
+          ...readOptions,
+          measurementHistory: historyResult.history,
+          ...(historyResult.warning ? { warnings: [historyResult.warning] } : {}),
+        }, scope);
+      }, {
+        serveStale: false,
+        ttlMs: CURRENT_STATE_TTL_MS,
+        signal: requestSignal,
+      });
+    });
+    requireAnalyticsDataMode(context.database, requestedDataMode);
     response.setHeader("cache-control", "private, no-store");
     response.setHeader("x-stugu-cache", hit ? "hit" : coalesced ? "coalesced" : "miss");
     response.setHeader(

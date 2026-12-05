@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { normalizeAppConfig } from "../src/config/api-defaults.js";
 import type { HeatPumpState } from "@climate-twin/contracts";
 import { ClimateDatabase, outdoorLocationKey } from "../src/db.js";
+import { prepareMeasurementModeIdentity } from "../src/db/migrations/measurement-mode-identity.js";
 import { HeatPumpStateStore } from "../src/heat-pump-state.js";
 import { StugubyStore } from "../src/stuguby/store.js";
 import { McpHost } from "../src/mcp-server/host.js";
@@ -78,6 +79,69 @@ function seedReadableHome(database: ClimateDatabase, now: number): void {
 }
 
 describe("in-process MCP host", () => {
+  it("checks storage and excludes unclassified indoor evidence for verified thermal and monitoring tools", async () => {
+    const from = "2026-07-14T08:00:00.000Z";
+    const to = "2026-07-14T09:00:00.000Z";
+    const houseId = "house-main";
+    const sensorId = "thermal-fixture";
+    const databasePath = fixtureDatabasePath((database) => {
+      database.activateRealDataMode();
+      const house = database.getHouse(houseId)!;
+      database.createSensor({
+        id: sensorId, houseId, floorId: house.floors[0]!.id, room: "Reading room",
+        name: "Reading room thermometer", model: "Synthetic", x: 0, y: 0, z: 0, enabled: true, tags: [],
+      });
+      database.insertMeasurementSamples([
+        { sensorId, metric: "temperature", timestamp: from, source: "api", value: 21, canonicalUnit: "°C", quality: "good" },
+        { sensorId, metric: "humidity", timestamp: from, source: "api", value: 45, canonicalUnit: "%", quality: "good" },
+      ]);
+      database.db.prepare(`INSERT INTO measurement_samples
+        (sensor_id,metric,timestamp,source,quality,value,canonical_unit)
+        VALUES (?, 'temperature', ?, 'api', 'good', 38, '°C')`).run(sensorId, to);
+    });
+    const runtime = createMcpRuntime(normalizeAppConfig({
+      ...config, databasePath, analyticsMeasurementLineage: "verified",
+    }));
+    const host = new McpHost(runtime);
+    const client = new Client({ name: "thermal-lineage-fixture", version: "1.0.0" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await host.connect(serverTransport);
+    await client.connect(clientTransport);
+    const requests = [
+      { name: "run_thermal_simulation", arguments: { houseId, from, to, sensorId } },
+      { name: "get_house_thermal_isolation", arguments: { houseId, from, to } },
+      { name: "get_home_moisture_response", arguments: { houseId, from, to } },
+      { name: "get_home_monitoring", arguments: { houseId } },
+      { name: "get_home_monitoring", arguments: {} },
+    ];
+    try {
+      for (const request of requests) {
+        await expect(client.callTool(request)).rejects.toThrow("Verified Analytics storage is unavailable");
+      }
+      const preparation = new ClimateDatabase(databasePath, false);
+      try {
+        prepareMeasurementModeIdentity(preparation.db);
+      } finally {
+        preparation.close();
+      }
+      const [simulation, isolation, moisture, monitoring, collection] = await Promise.all(requests.map((request) => client.callTool(request)));
+      expect(simulation!.structuredContent).toMatchObject({
+        result: { calibration: { quality: { indoorSamples: 1, indoorRangeC: 0 } } },
+      });
+      expect(isolation!.structuredContent).toMatchObject({ result: { entries: expect.any(Array) } });
+      expect(moisture!.structuredContent).toMatchObject({ result: { entries: expect.any(Array) } });
+      for (const response of [monitoring, collection]) {
+        expect(response!.structuredContent).toMatchObject({ result: {
+          dataMode: "live",
+          evidenceSources: expect.arrayContaining([expect.objectContaining({ sensorId, metric: "temperature", observedAt: from })]),
+        } });
+      }
+    } finally {
+      await client.close();
+      await host.close();
+    }
+  });
+
   it("answers tools from a runtime built over a fixture workspace and closes it", async () => {
     const runtime = createMcpRuntime(normalizeAppConfig({ ...config, databasePath: fixtureDatabasePath() }));
     const host = new McpHost(runtime);

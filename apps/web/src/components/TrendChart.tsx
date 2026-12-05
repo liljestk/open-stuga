@@ -177,7 +177,7 @@ export function TrendChart({ sensor, history, forecast, definition, units, range
           {confidence && <polygon points={confidence} className="confidence-area" aria-hidden="true" />}
           {series.observed.length > 1 && <path d={path(series.observed)} className="chart-line observed" aria-hidden="true" />}
           {series.predicted.length > 1 && <path d={path(series.predicted)} className="chart-line predicted" aria-hidden="true" />}
-          {currentX >= margin.left && currentX <= width - margin.right && <g className="now-marker" aria-hidden="true"><line x1={currentX} x2={currentX} y1={margin.top} y2={height - margin.bottom} /><text x={currentX + 6} y={margin.top + 12}>{t("chart.now")}</text></g>}
+          {currentX >= margin.left && currentX <= width - margin.right && <NowMarker x={currentX} label={t("chart.now")} />}
           <g className="chart-points">
             {all.filter((_, index) => index % Math.max(1, Math.floor(all.length / 35)) === 0 || index === all.length - 1).map((point, index) => (
               <circle
@@ -231,6 +231,14 @@ function isCoveragePartial(loadState: SeriesLoadState | undefined, coverageStart
   if (loadState?.status === "loading") return false;
   if (loadState?.truncated === true) return true;
   return coverageStart !== null && Number.isFinite(coverageStart) && coverageStart > partialAfter;
+}
+
+function NowMarker({ x, label }: { x: number; label: string }) {
+  const labelOnLeft = x > width / 2;
+  return <g className="now-marker" aria-hidden="true">
+    <line x1={x} x2={x} y1={margin.top} y2={height - margin.bottom} />
+    <text x={x + (labelOnLeft ? -6 : 6)} y={margin.top + 12} textAnchor={labelOnLeft ? "end" : "start"}>{label}</text>
+  </g>;
 }
 
 function ChartHeader({ sensor, heading, range, onRange }: { sensor: Sensor; heading?: string | undefined; range: TimeRange; onRange: (range: TimeRange) => void }) {

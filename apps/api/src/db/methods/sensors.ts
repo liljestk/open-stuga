@@ -6,6 +6,10 @@ import { SensorUpdate } from "../support/record-types.js";
 import { sensorFromRow } from "../support/row-mappers.js";
 import { registerDatabaseMethods } from "../core.js";
 
+const activeSensorById = `FROM sensors AS sensor
+  JOIN houses AS house ON house.id = sensor.house_id
+  WHERE sensor.id = ? AND house.deleted_at IS NULL`;
+
 declare module "../core.js" {
   interface DatabaseInternals {
     listSensors(houseId?: string): Sensor[];
@@ -16,6 +20,7 @@ declare module "../core.js" {
             toConnectionId: string | null;
         }>): Sensor[];
     getSensor(id: string): Sensor | null;
+    sensorHouseId(id: string): string | null;
     sensorWithMeasurementBindings(row: SensorRow): Sensor;
     createSensor(input: Omit<Sensor, "id"> & {
             id?: string;
@@ -44,6 +49,7 @@ declare module "../core.js" {
             toConnectionId: string | null;
         }>): Sensor[];
     getSensor(id: string): Sensor | null;
+    sensorHouseId(id: string): string | null;
     createSensor(input: Omit<Sensor, "id"> & {
             id?: string;
         }): Sensor;
@@ -138,10 +144,12 @@ registerDatabaseMethods({
       });
     },
   getSensor(id: string): Sensor | null {
-      const row = this.db.prepare(`SELECT sensor.* FROM sensors AS sensor
-        JOIN houses AS house ON house.id = sensor.house_id
-        WHERE sensor.id = ? AND house.deleted_at IS NULL`).get(id) as unknown as SensorRow | undefined;
+      const row = this.db.prepare(`SELECT sensor.* ${activeSensorById}`).get(id) as unknown as SensorRow | undefined;
       return row ? this.sensorWithMeasurementBindings(row) : null;
+    },
+  sensorHouseId(id: string): string | null {
+      const row = this.db.prepare(`SELECT sensor.house_id ${activeSensorById}`).get(id) as { house_id: string } | undefined;
+      return row?.house_id ?? null;
     },
   sensorWithMeasurementBindings(row: SensorRow): Sensor {
       const sensor = sensorFromRow(row);
@@ -422,8 +430,12 @@ registerDatabaseMethods({
           energy_meter_role = ?, tags_json = ?, enabled = ? WHERE id = ?`)
           .run(...values);
       }
-      this.db.prepare("DELETE FROM sensor_measurement_bindings WHERE sensor_id = ?").run(sensor.id);
-      const insertBinding = this.db.prepare("INSERT INTO sensor_measurement_bindings(sensor_id, metric, entity_id) VALUES (?, ?, ?)");
+      this.db.prepare(`DELETE FROM sensor_measurement_bindings
+        WHERE sensor_id = ? AND metric NOT IN (SELECT value FROM json_each(?))`)
+        .run(sensor.id, JSON.stringify(Object.keys(bindings)));
+      const insertBinding = this.db.prepare(`INSERT INTO sensor_measurement_bindings(sensor_id, metric, entity_id)
+        VALUES (?, ?, ?) ON CONFLICT (sensor_id, metric) DO UPDATE SET entity_id = excluded.entity_id
+        WHERE entity_id IS NOT excluded.entity_id`);
       for (const [metric, entityId] of Object.entries(bindings)) insertBinding.run(sensor.id, metric, entityId);
     },
   deleteSensor(id: string): boolean {

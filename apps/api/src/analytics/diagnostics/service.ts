@@ -6,6 +6,7 @@ import type { EnergySummaryCache } from "../../electricity/summary-cache.js";
 import type { EnergyProjectionCache } from "../../electricity/projection-cache.js";
 import { invoiceRange, reconcileInvoice } from "../../electricity/invoice-reconciliation.js";
 import { LATENCY_TARGET_P95_MS, histogramPercentile } from "./latency.js";
+import { requireAnalyticsDataMode } from "../data-mode.js";
 
 const DAY_MS = 86_400_000;
 export const DIAGNOSTICS_WINDOW_DAYS = 30;
@@ -71,22 +72,29 @@ export class AnalyticsDiagnosticsService {
     private readonly now: () => number = Date.now,
   ) {}
 
-  async diagnose(house: House, sensors: readonly Sensor[], signal?: AbortSignal): Promise<AnalyticsDiagnostics> {
+  async diagnose(house: House, sensors: readonly Sensor[], { signal, verifiedMeasurements }: {
+    signal?: AbortSignal;
+    verifiedMeasurements?: boolean;
+  } = {}): Promise<AnalyticsDiagnostics> {
     const now = this.now();
     const sinceDay = new Date(now - DIAGNOSTICS_WINDOW_DAYS * DAY_MS).toISOString().slice(0, 10);
     const sensorIds = new Set(sensors.map((sensor) => sensor.id));
+    const dataMode = this.database.isRealDataMode() ? "live" : "demo";
     const [bills, projection] = await Promise.all([
       this.#bills(house, sensors, signal),
       this.projections.get(house, sensors, signal).catch(nullWhenTemporarilyUnavailable(signal)),
     ]);
-    const stored = this.database.dailyAnalyticsFindings(house.id, this.database.isRealDataMode() ? "live" : "demo")?.snapshot ?? null;
+    if (verifiedMeasurements) requireAnalyticsDataMode(this.database, dataMode);
+    const stored = this.database.dailyAnalyticsFindings(house.id, dataMode, verifiedMeasurements ? "verified" : undefined)?.snapshot ?? null;
+    const evaluations = verifiedMeasurements
+      ? this.database.listVerifiedForecastEvaluations(sinceDay, dataMode)
+      : this.database.listForecastEvaluations(sinceDay);
     return {
       houseId: house.id,
       generatedAt: new Date(now).toISOString(),
       windowDays: DIAGNOSTICS_WINDOW_DAYS,
       latency: latencyEvidence(this.database.analyticsLatencyHistogram(house.id, sinceDay)),
-      forecasts: forecastEvidence(this.database.listForecastEvaluations(sinceDay)
-        .filter((evaluation) => sensorIds.has(evaluation.sensorId))),
+      forecasts: forecastEvidence(evaluations.filter((evaluation) => sensorIds.has(evaluation.sensorId))),
       bills,
       projection: projection ? {
         method: projection.method,

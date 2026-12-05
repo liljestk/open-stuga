@@ -11,6 +11,7 @@ import { parseElectricityPricePayload } from "../src/electricity/prices.js";
 import { loadConfig } from "../src/config.js";
 import type { HybridTelemetryReader } from "../src/timeseries/read-facade.js";
 import { RollupsMaterializingError } from "../src/timeseries/read-support.js";
+import { prepareMeasurementModeIdentity } from "../src/db/migrations/measurement-mode-identity.js";
 
 const FROM = "2026-07-17T00:00:00.000Z";
 const TO = "2026-07-17T01:00:00.000Z";
@@ -110,6 +111,84 @@ describe("electricity cost correctness", () => {
     expect(result.body.summary.contributions).toEqual([
       expect.objectContaining({ sensorId: wholeHome.id }),
     ]);
+  });
+
+  it("scopes cost anchors, integrated power, meter selection and cached summaries to verified data", async () => {
+    runtime = createApi({ config: loadConfig({
+      NODE_ENV: "test", DATABASE_PATH: ":memory:", ANALYTICS_MEASUREMENT_LINEAGE: "verified",
+    }), startBackground: false });
+    const { database, app } = runtime;
+    database.activateRealDataMode();
+    const summary = () => request(app).get("/api/v1/houses/house-main/energy-summary").query({ from: FROM, to: TO });
+    const cost = (sensorId: string) => request(app).get("/api/v1/houses/house-main/energy-cost")
+      .query({ sensorId, from: FROM, to: TO });
+    const projection = () => request(app).get("/api/v1/houses/house-main/energy-projection");
+    const optimization = () => request(app).get("/api/v1/properties/property-main/energy-optimization");
+    const checkStorageError = async () => {
+      for (const response of [await summary().expect(503), await cost("sensor-01").expect(503),
+        await projection().expect(503), await optimization().expect(503)]) {
+        expect(response.body.error.code).toBe("ANALYTICS_VERIFIED_STORAGE_UNREADY");
+      }
+    };
+    await checkStorageError();
+    prepareMeasurementModeIdentity(database.db);
+    const counter = database.getSensor("sensor-01")!;
+    const plug = database.createSensor({ ...counter, id: "verified-plug", name: "Study plug meter" });
+    const legacyMeter = database.createSensor({ ...counter, id: "legacy-whole", name: "Unclassified whole Home",
+      energyMeterRole: "whole_home" });
+    database.storePropertyElectricityPrices("property-main", [{ startAt: FROM, endAt: TO, rawPriceCentsPerKwh: 10 }], FROM);
+    const at = (minute: number) => new Date(Date.parse(FROM) + minute * 60_000).toISOString();
+    const good = { source: "api", quality: "good" } as const;
+    database.insertMeasurementSamples([
+      ...[-10, 5, 20, 35, 50, 60].map((minute) => ({
+        ...good, sensorId: counter.id, metric: "energy", canonicalUnit: "kWh", timestamp: at(minute), value: 10 + minute / 30,
+      })),
+      ...[-5, 10, 25, 40, 55].map((minute) => ({
+        ...good, sensorId: plug.id, metric: "power", canonicalUnit: "W", timestamp: at(minute), value: 1000,
+      })),
+    ]);
+    const unclassified = database.db.prepare(`INSERT INTO measurement_samples
+      (sensor_id,metric,timestamp,source,quality,value,canonical_unit) VALUES (?,?,?,'api','good',?,?)`);
+    unclassified.run(counter.id, "energy", at(-1), 120, "kWh");
+    unclassified.run(counter.id, "energy", TO, 150, "kWh");
+    unclassified.run(plug.id, "power", at(-1), 8000, "W");
+    unclassified.run(plug.id, "power", at(35), 9000, "W");
+    unclassified.run(legacyMeter.id, "energy", FROM, 10, "kWh");
+    unclassified.run(legacyMeter.id, "energy", TO, 40, "kWh");
+    expect((await cost(counter.id).expect(200)).body.cost).toMatchObject({
+      measurementBasis: "energy_counter", consumptionKwh: 2, costEur: 0.2,
+    });
+    expect((await cost(plug.id).expect(200)).body.cost).toMatchObject({
+      measurementBasis: "integrated_power", consumptionKwh: 1, costEur: 0.1,
+    });
+    expect((await summary().expect(200).expect("x-stugu-cache", "miss")).body.summary).toMatchObject({
+      aggregationMode: "independent_sources", totalSources: 2, consumptionKwh: 3, costEur: 0.3,
+    });
+    await summary().expect(200).expect("x-stugu-cache", "hit");
+    database.insertMeasurementSamples([{ ...good, sensorId: plug.id, metric: "power", canonicalUnit: "W",
+      timestamp: at(32), value: 2000 }]);
+    expect((await summary().expect(200).expect("x-stugu-cache", "miss")).body.summary.consumptionKwh).toBeCloseTo(3.133333, 6);
+    await optimization().expect(200);
+    database.db.exec("DROP INDEX measurement_samples_verified_identity");
+    await checkStorageError();
+  });
+
+  it("rejects a cost result when live mode activates during its verified read", async () => {
+    runtime = createApi({ config: loadConfig({
+      NODE_ENV: "test", DATABASE_PATH: ":memory:", ANALYTICS_MEASUREMENT_LINEAGE: "verified",
+    }), startBackground: false });
+    const { database, app } = runtime;
+    prepareMeasurementModeIdentity(database.db);
+    const read = database.costAggregateAsync.bind(database);
+    vi.spyOn(database, "costAggregateAsync").mockImplementationOnce(async (metric, query) => {
+      expect(query.dataMode).toBe("demo");
+      const result = await read(metric, query);
+      database.activateRealDataMode();
+      return result;
+    });
+    const response = await request(app).get("/api/v1/houses/house-main/energy-cost")
+      .query({ sensorId: "sensor-01", from: FROM, to: TO }).expect(409);
+    expect(response.body.error.code).toBe("ANALYTICS_DATA_MODE_MISMATCH");
   });
 
   it("marks a local calculation partial while its time-database archive is pending", async () => {
