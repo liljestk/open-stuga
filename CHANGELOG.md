@@ -2,6 +2,11 @@
 
 All notable Stugu releases are recorded here.
 
+## 0.63.1
+
+- Adds a regression check for reading the shared Home publication catalog, including escaped identifiers and response validation.
+- Upgrade impact. This patch adds no migrations or configuration changes beyond the 0.63.0 application update.
+
 ## 0.63.0
 
 - Analytics API clients can request a distribution of the selected raw readings or displayed bucket values, with explicit weighting, missing-value counts, quartiles and bounded histogram bins. Existing requests and summaries keep their current behavior.
