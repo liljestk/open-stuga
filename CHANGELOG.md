@@ -2,6 +2,11 @@
 
 All notable Stugu releases are recorded here.
 
+## 0.63.2
+
+- Manual CSV and Excel downloads in Data & analytics include property electricity prices. Prices keep their original intervals and precision.
+- Upgrade impact. This patch adds no migrations or configuration changes beyond the 0.63.1 application update.
+
 ## 0.63.1
 
 - Adds a regression check for reading the shared Home publication catalog, including escaped identifiers and response validation.

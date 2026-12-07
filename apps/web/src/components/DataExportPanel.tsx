@@ -2,6 +2,7 @@ import { UserFacingError } from "../api/support/request-error";
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import type {
   AnalyticsAggregation,
+  AnalyticsQueryRequest,
   AnalyticsResolution,
   House,
   MeasurementDefinition,
@@ -134,6 +135,79 @@ function chunks<T>(items: readonly T[], size: number): T[][] {
   return result;
 }
 
+async function querySensorExportBatches(input: {
+  sensorBatches: readonly Sensor[][];
+  query: Omit<AnalyticsQueryRequest, "requestId">;
+  signal: AbortSignal;
+  onProgress: (progress: { complete: number; total: number }) => void;
+  rowLimitMessage: string;
+}) {
+  const { sensorBatches, query, signal, onProgress, rowLimitMessage } = input;
+  const responses = [];
+  let responsePointCount = 0;
+  for (let index = 0; index < sensorBatches.length; index += 3) {
+    const group = sensorBatches.slice(index, index + 3);
+    const current = await Promise.all(group.map((sensorBatch, groupIndex) => api.analyticsQuery({
+      ...query,
+      scope: { ...query.scope, entityIds: sensorBatch.map((sensor) => sensor.id) },
+      requestId: `export-${Date.now()}-${index + groupIndex}`,
+    }, signal)));
+    responses.push(...current);
+    responsePointCount += current.reduce((total, response) => (
+      total + response.series.reduce((seriesTotal, series) => seriesTotal + series.points.length, 0)
+    ), 0);
+    if (responsePointCount > MAX_CLIENT_EXPORT_ROWS * query.measurementIds.length) {
+      throw new UserFacingError(rowLimitMessage);
+    }
+    onProgress({ complete: Math.min(index + group.length, sensorBatches.length), total: sensorBatches.length });
+  }
+  return responses;
+}
+
+async function buildExportPreview(input: {
+  responses: Awaited<ReturnType<typeof querySensorExportBatches>>;
+  house: House;
+  range: ExportRange;
+  signal: AbortSignal;
+  includesPropertyPrice: boolean;
+  sensors: readonly Sensor[];
+  definitions: readonly MeasurementDefinition[];
+  locale: string;
+  units: UnitSystem;
+  t: ReturnType<typeof useI18n>["t"];
+}) {
+  const { responses, house, range, signal, includesPropertyPrice, t } = input;
+  const merged = responses.length ? mergeAnalyticsResponses(responses, `export-${Date.now()}`) : null;
+  const priceHistory = includesPropertyPrice
+    ? await api.houseElectricityPrice(house.id, { from: range.start, to: range.end, signal })
+    : null;
+  const prices = priceHistory?.prices ?? [];
+  const table = buildSensorExportTable({
+    result: merged ?? {
+      series: [],
+      generatedAt: new Date().toISOString(),
+      resolvedRange: { ...range, timezone: house.timezone },
+      resolution: "raw",
+    },
+    propertyPrices: { id: house.propertyId, label: t("sensors.analyticsPropertyPrice"), points: prices },
+    sensors: input.sensors,
+    definitions: input.definitions,
+    locale: input.locale,
+    units: input.units,
+    labels: {
+      localTime: t("dataExport.columnLocalTime"),
+      utcTime: t("dataExport.columnUtcTime"),
+      sensorName: t(includesPropertyPrice ? "dataExport.columnSourceName" : "dataExport.columnSensorName"),
+      sensorId: t(includesPropertyPrice ? "dataExport.columnSourceId" : "dataExport.columnSensorId"),
+    },
+  });
+  const warnings = merged?.warnings.map((warning) => warning.message) ?? [];
+  if (includesPropertyPrice) {
+    warnings.push(t(prices.length ? "dataExport.propertyPriceIntervals" : "dataExport.propertyPriceEmpty"));
+  }
+  return { table, warnings };
+}
+
 function slug(value: string): string {
   return value.normalize("NFKD").replace(/[^a-zA-Z0-9]+/gu, "-").replace(/^-+|-+$/gu, "").toLowerCase() || "home";
 }
@@ -219,7 +293,12 @@ export function DataExportPanel(props: Readonly<DataExportPanelProps>) {
     [definitions, selectedMetricIds],
   );
   const aggregationOptions = useMemo(() => commonAggregations(selectedDefinitions), [selectedDefinitions]);
-  const includesArchivedSensors = selectedSensors.some((sensor) => !sensor.enabled);
+  const includesPropertyPrice = selectedMetricIds.includes("electricity_price");
+  const scheduleSelectionError = (() => {
+    if (selectedSensors.length === 0) return t("dataExport.errorSensors");
+    if (selectedSensors.some((sensor) => !sensor.enabled)) return t("dataExport.scheduleArchivedSelection");
+    return null;
+  })();
 
   useEffect(() => {
     if (!aggregationOptions.includes(aggregation)) setAggregation(aggregationOptions[0] ?? "last");
@@ -234,12 +313,12 @@ export function DataExportPanel(props: Readonly<DataExportPanelProps>) {
   const estimatedRows = estimatedPoints === null ? null : estimatedPoints * selectedSensors.length;
   const validationError = (() => {
     if (props.dataMode === "unknown") return t("dataExport.errorDataMode");
-    if (selectedSensors.length === 0) return t("dataExport.errorSensors");
+    if (selectedSensors.length === 0 && !includesPropertyPrice) return t("dataExport.errorSensors");
     if (selectedDefinitions.length === 0) return t("dataExport.errorMeasurements");
     if (selectedDefinitions.length > MAX_MEASUREMENTS) return t("dataExport.errorMeasurementLimit", { count: MAX_MEASUREMENTS });
     if (!resolution) return t("dataExport.errorGranularity");
     if (!currentRange) return t("dataExport.errorRange");
-    if (estimatedPoints !== null && estimatedPoints > MAX_POINTS_PER_SERIES) return t("dataExport.errorPointLimit", { count: MAX_POINTS_PER_SERIES });
+    if (selectedSensors.length > 0 && estimatedPoints !== null && estimatedPoints > MAX_POINTS_PER_SERIES) return t("dataExport.errorPointLimit", { count: MAX_POINTS_PER_SERIES });
     if (estimatedRows !== null && estimatedRows > MAX_CLIENT_EXPORT_ROWS) return t("dataExport.errorRowLimit");
     if (resolution !== "raw" && aggregationOptions.length === 0) return t("dataExport.errorAggregation");
     return null;
@@ -281,16 +360,18 @@ export function DataExportPanel(props: Readonly<DataExportPanelProps>) {
       ? 1
       : Math.max(1, Math.min(50, Math.floor(90_000 / responsePointBudget)));
     const sensorBatches = chunks(selectedSensors, batchSize);
-    setProgress({ complete: 0, total: sensorBatches.length });
+    const total = sensorBatches.length + Number(includesPropertyPrice);
+    setProgress({ complete: 0, total });
     try {
-      const responses = [];
-      let responsePointCount = 0;
-      for (let index = 0; index < sensorBatches.length; index += 3) {
-        const group = sensorBatches.slice(index, index + 3);
-        const current = await Promise.all(group.map((sensorBatch, groupIndex) => api.analyticsQuery({
+      const responses = await querySensorExportBatches({
+        sensorBatches,
+        signal: controller.signal,
+        onProgress: ({ complete }) => setProgress({ complete, total }),
+        rowLimitMessage: t("dataExport.errorRowLimit"),
+        query: {
           apiVersion: "1.0",
           dataMode: props.dataMode === "real" ? "live" : "demo",
-          scope: { kind: "house", id: props.house.id, entityIds: sensorBatch.map((sensor) => sensor.id) },
+          scope: { kind: "house", id: props.house.id },
           measurementIds: selectedDefinitions.map((definition) => definition.id),
           range: { ...range, timezone: props.house.timezone },
           resolution: selectedResolution,
@@ -298,32 +379,22 @@ export function DataExportPanel(props: Readonly<DataExportPanelProps>) {
           qualityFilter: { include: ["good", "estimated"] },
           include: ["series", "summary", "quality", "provenance"],
           maxPointsPerSeries: MAX_POINTS_PER_SERIES,
-          requestId: `export-${Date.now()}-${index + groupIndex}`,
-        }, controller.signal)));
-        responses.push(...current);
-        responsePointCount += current.reduce((total, response) => (
-          total + response.series.reduce((seriesTotal, series) => seriesTotal + series.points.length, 0)
-        ), 0);
-        if (responsePointCount > MAX_CLIENT_EXPORT_ROWS * selectedDefinitions.length) {
-          throw new UserFacingError(t("dataExport.errorRowLimit"));
-        }
-        setProgress({ complete: Math.min(index + group.length, sensorBatches.length), total: sensorBatches.length });
-      }
+        },
+      });
       if (controller.signal.aborted) return;
-      const merged = mergeAnalyticsResponses(responses, `export-${Date.now()}`);
-      const table = buildSensorExportTable({
-        result: merged,
+      const { table, warnings: previewWarnings } = await buildExportPreview({
+        responses,
+        house: props.house,
+        range,
+        signal: controller.signal,
+        includesPropertyPrice,
         sensors: selectedSensors,
         definitions: selectedDefinitions,
         locale,
         units: props.units,
-        labels: {
-          localTime: t("dataExport.columnLocalTime"),
-          utcTime: t("dataExport.columnUtcTime"),
-          sensorName: t("dataExport.columnSensorName"),
-          sensorId: t("dataExport.columnSensorId"),
-        },
+        t,
       });
+      if (controller.signal.aborted) return;
       if (table.rows.length > MAX_CLIENT_EXPORT_ROWS) {
         setPreview(null);
         setPreviewKey(null);
@@ -331,7 +402,7 @@ export function DataExportPanel(props: Readonly<DataExportPanelProps>) {
         return;
       }
       setPreview(table);
-      setWarnings(merged.warnings.map((warning) => warning.message));
+      setWarnings(previewWarnings);
       setPreviewKey(configurationKey);
     } catch (cause: unknown) {
       if (controller.signal.aborted) return;
@@ -344,7 +415,7 @@ export function DataExportPanel(props: Readonly<DataExportPanelProps>) {
         requestController.current = null;
       }
     }
-  }, [aggregation, configurationKey, customEnd, customMinutes, customStart, granularity, locale, period, props.dataMode, props.house.id, props.house.timezone, props.units, selectedDefinitions, selectedSensors, t, validationError]);
+  }, [aggregation, configurationKey, customEnd, customMinutes, customStart, granularity, includesPropertyPrice, locale, period, props.dataMode, props.house, props.units, selectedDefinitions, selectedSensors, t, validationError]);
 
   useEffect(() => {
     if (!open || autoPrepared.current) return;
@@ -397,7 +468,7 @@ export function DataExportPanel(props: Readonly<DataExportPanelProps>) {
   }, [preview]);
   const numberFormatters = useMemo(() => new Map(selectedDefinitions.map((definition) => [
     definition.id,
-    new Intl.NumberFormat(locale, { minimumFractionDigits: definition.precision, maximumFractionDigits: definition.precision }),
+    new Intl.NumberFormat(locale, { minimumFractionDigits: definition.precision, maximumFractionDigits: definition.id === "electricity_price" ? 20 : definition.precision }),
   ])), [locale, selectedDefinitions]);
 
   const handleOpenChange = (nextOpen: boolean) => {
@@ -475,7 +546,7 @@ export function DataExportPanel(props: Readonly<DataExportPanelProps>) {
 
           <div className="data-export-form-footer">
             <p>{t("dataExport.qualityHelp")}</p>
-            <button type="submit" className="primary-button" disabled={loading || Boolean(validationError)}>{loading ? <LoaderCircle className="spin" size={16} aria-hidden="true" /> : <Eye size={16} aria-hidden="true" />}{loading ? t("dataExport.preparing") : preview ? t("dataExport.updatePreview") : t("dataExport.previewAction")}</button>
+            <button type="submit" className="primary-button" aria-busy={loading} disabled={loading || Boolean(validationError)}>{loading ? <LoaderCircle className="spin" size={16} aria-hidden="true" /> : <Eye size={16} aria-hidden="true" />}{loading ? t("dataExport.preparing") : preview ? t("dataExport.updatePreview") : t("dataExport.previewAction")}</button>
           </div>
           {(validationError || error) && <p className="inline-error data-export-error" role="alert">{validationError ?? error}</p>}
           {loading && <output className="data-export-progress">{t("dataExport.progress", { complete: progress.complete, total: progress.total })}</output>}
@@ -488,7 +559,7 @@ export function DataExportPanel(props: Readonly<DataExportPanelProps>) {
           measurementIds={selectedMetricIds}
           resolution={resolution}
           aggregation={resolution === "raw" ? "default" : aggregation}
-          configurationError={validationError ?? (includesArchivedSensors ? t("dataExport.scheduleArchivedSelection") : null)}
+          configurationError={validationError ?? scheduleSelectionError}
           viewerEmail={props.state.session.principal.email}
         />}
 

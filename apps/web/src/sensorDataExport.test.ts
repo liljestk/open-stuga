@@ -114,6 +114,38 @@ describe("sensor data export", () => {
     }]);
   });
 
+  it("exports a price-only selection with negative prices and preserves numeric Excel cells", async () => {
+    const result = response();
+    const definition = createDemoState().measurementDefinitions.find((item) => item.id === "electricity_price")!;
+    const startAt = "2026-07-01T11:55:00.000Z";
+    const endAt = "2026-07-01T12:05:00.000Z";
+    const exportTable = buildSensorExportTable({
+      result: { ...result, series: [], resolution: "raw" },
+      sensors: [],
+      definitions: [definition],
+      locale: "en",
+      units: "metric",
+      labels: table().labels,
+      propertyPrices: {
+        id: "property-1",
+        label: "Property electricity price",
+        points: [
+          { startAt, endAt, effectivePriceCentsPerKwh: -0.024, effectivePriceEurPerKwh: -0.00024, fetchedAt: startAt },
+          { startAt: result.resolvedRange.end, endAt: "2026-07-01T12:30:00.000Z", effectivePriceCentsPerKwh: 9, effectivePriceEurPerKwh: 0.09, fetchedAt: startAt },
+        ],
+      },
+    });
+
+    expect(exportTable.rows).toHaveLength(1);
+    expect(exportTable.rows[0]).toMatchObject({
+      timestamp: result.resolvedRange.start,
+      values: { electricity_price: -0.00024 },
+    });
+    expect(sensorExportCsv(exportTable)).toContain(",Property electricity price,property-1,-0.00024\r\n");
+    const [sheet] = await readXlsxFile(Buffer.from(sensorExportXlsx(exportTable, "Prices")));
+    expect(sheet?.data[1]?.at(-1)).toBe(-0.00024);
+  });
+
   it("merges safe query batches without losing series or warnings", () => {
     const first = response();
     const second = {
