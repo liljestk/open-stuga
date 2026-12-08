@@ -1,5 +1,6 @@
 import type {
   AnalyticsQueryResponse,
+  HomeElectricityPricePoint,
   MeasurementDefinition,
   Sensor,
   UnitSystem,
@@ -19,7 +20,7 @@ export interface SensorExportColumn {
   id: string;
   label: string;
   unit: string;
-  precision: number;
+  precision: number | null;
 }
 
 export interface SensorExportRow {
@@ -68,8 +69,15 @@ function localTimestamp(value: string, formatter: Intl.DateTimeFormat): string {
   return `${part("year")}-${part("month")}-${part("day")} ${part("hour")}:${part("minute")}:${part("second")}${zone ? ` ${zone}` : ""}`;
 }
 
+interface PropertyPriceExport {
+  id: string;
+  label: string;
+  points: readonly HomeElectricityPricePoint[];
+}
+
 export function buildSensorExportTable(input: {
-  result: AnalyticsQueryResponse;
+  result: Pick<AnalyticsQueryResponse, "series" | "resolvedRange" | "generatedAt" | "resolution">;
+  propertyPrices?: PropertyPriceExport;
   sensors: readonly Sensor[];
   definitions: readonly MeasurementDefinition[];
   locale: string;
@@ -81,7 +89,7 @@ export function buildSensorExportTable(input: {
     id: definition.id,
     label: measurementLabel(definition, input.locale),
     unit: displayUnit(definition, input.units),
-    precision: definition.precision,
+    precision: definition.id === "electricity_price" ? null : definition.precision,
   }));
   const sensors = new Map(input.sensors.map((sensor) => [sensor.id, sensor]));
   const sensorOrder = new Map(input.sensors.map((sensor, index) => [sensor.id, index]));
@@ -107,14 +115,16 @@ export function buildSensorExportTable(input: {
       }
       row.values[series.measurementId] = point.value === null
         ? null
-        : rounded(toDisplayValue(point.value, definition, input.units), definition.precision);
+        : definition.id === "electricity_price"
+          ? point.value
+          : rounded(toDisplayValue(point.value, definition, input.units), definition.precision);
     }
   }
 
   return {
     labels: input.labels,
     columns,
-    rows: [...rows.values()].sort((left, right) => (
+    rows: [...rows.values(), ...propertyPriceRows(input.propertyPrices, input.result.resolvedRange, formatter)].sort((left, right) => (
       Date.parse(left.timestamp) - Date.parse(right.timestamp)
       || (sensorOrder.get(left.sensorId) ?? 0) - (sensorOrder.get(right.sensorId) ?? 0)
       || left.sensorName.localeCompare(right.sensorName)
@@ -126,9 +136,31 @@ export function buildSensorExportTable(input: {
   };
 }
 
+function propertyPriceRows(
+  source: PropertyPriceExport | undefined,
+  range: SensorExportTable["range"],
+  formatter: Intl.DateTimeFormat,
+): SensorExportRow[] {
+  if (!source) return [];
+  return source.points.flatMap((point) => {
+    const start = Date.parse(point.startAt);
+    const end = Date.parse(point.endAt);
+    if (!Number.isFinite(start) || !Number.isFinite(end) || start >= Date.parse(range.end) || end <= Date.parse(range.start)) return [];
+    const timestamp = new Date(Math.max(start, Date.parse(range.start))).toISOString();
+    return [{
+      timestamp,
+      localTimestamp: localTimestamp(timestamp, formatter),
+      sensorId: source.id,
+      sensorName: source.label,
+      values: { electricity_price: point.effectivePriceEurPerKwh },
+    }];
+  });
+}
+
 function safeCsvCell(value: string | number | null): string {
   if (value === null) return "";
-  const text = String(value);
+  if (typeof value === "number") return String(value);
+  const text = value;
   const formulaSafe = /^[=+\-@]/u.test(text) ? `'${text}` : text;
   return /[",\r\n]/u.test(formulaSafe) ? `"${formulaSafe.replaceAll('"', '""')}"` : formulaSafe;
 }
@@ -182,9 +214,9 @@ function inlineCell(reference: string, value: string, style = 0): string {
   return `<c r="${reference}" t="inlineStr"${style ? ` s="${style}"` : ""}><is><t xml:space="preserve">${cleanXml(value)}</t></is></c>`;
 }
 
-function numericCell(reference: string, value: number | null, precision: number): string {
+function numericCell(reference: string, value: number | null, precision: number | null): string {
   if (value === null) return `<c r="${reference}"/>`;
-  const style = precision <= 0 ? 2 : precision === 1 ? 3 : precision === 2 ? 4 : 5;
+  const style = precision === null ? 0 : precision <= 0 ? 2 : precision === 1 ? 3 : precision === 2 ? 4 : 5;
   return `<c r="${reference}" s="${style}"><v>${Number.isFinite(value) ? value : 0}</v></c>`;
 }
 

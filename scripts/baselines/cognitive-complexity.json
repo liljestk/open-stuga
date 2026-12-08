@@ -120,7 +120,7 @@
     "apps/web/src/components/BuildingScene/part-03.tsx": [95],
     "apps/web/src/components/BuildingScene/render.tsx": [28, 23],
     "apps/web/src/components/ConnectedDeviceMarkers.tsx": [38, 16, 16],
-    "apps/web/src/components/DataExportPanel.tsx": [23],
+    "apps/web/src/components/DataExportPanel.tsx": [22],
     "apps/web/src/components/FloorPlan/part-03.tsx": [27, 25],
     "apps/web/src/components/FloorPlan/part-04.tsx": [28],
     "apps/web/src/components/FloorPlan/part-05.tsx": [78],
