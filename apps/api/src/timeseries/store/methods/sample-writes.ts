@@ -7,14 +7,14 @@ import { archiveMeasurementKey, archiveModeScopedMeasurementKey, hasModeScopedMe
 const measurementPayload = ["value", "canonical_unit", "quality", "metadata", "data_mode", "recorded_at"];
 const modeScopedMeasurementPayload = measurementPayload.filter((column) => column !== "data_mode");
 
-function incomingSampleColumn(column: string): string {
-  switch (column) {
-    case "data_mode": return "COALESCE(current_row.data_mode, EXCLUDED.data_mode)";
-    case "recorded_at": return `CASE WHEN ROW(current_row.value, current_row.canonical_unit, current_row.quality)
+function incomingSampleColumn(table: (typeof TELEMETRY_TABLES)[number], column: string): string {
+  if (column === "data_mode") return "COALESCE(current_row.data_mode, EXCLUDED.data_mode)";
+  if (table === "measurement_samples" && column === "recorded_at") {
+    return `CASE WHEN ROW(current_row.value, current_row.canonical_unit, current_row.quality)
       IS NOT DISTINCT FROM ROW(EXCLUDED.value, EXCLUDED.canonical_unit, EXCLUDED.quality)
       THEN COALESCE(current_row.recorded_at, EXCLUDED.recorded_at) ELSE EXCLUDED.recorded_at END`;
-    default: return `EXCLUDED.${quoteIdentifier(column)}`;
   }
+  return `EXCLUDED.${quoteIdentifier(column)}`;
 }
 
 declare module "../core.js" {
@@ -225,7 +225,7 @@ registerTimeseriesStoreMethods({
         });
         // A verified checkpoint may enrich an old row. An untagged replay
         // cannot supply new payload under a mode established by another write.
-        const incoming = updateColumns.map(incomingSampleColumn);
+        const incoming = updateColumns.map((column) => incomingSampleColumn(table, column));
         const assignments = updateColumns.map((column, index) => (
           `${quoteIdentifier(column)} = ${incoming[index]}`
         ));

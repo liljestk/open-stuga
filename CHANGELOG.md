@@ -2,6 +2,12 @@
 
 All notable Stugu releases are recorded here.
 
+## 0.63.3
+
+- Fixes a telemetry archive error that prevented door and window events from syncing to TimescaleDB. The archive resumes retrying its queued records after the update.
+- Includes the property electricity price export fix from the 0.63.2 draft.
+- Upgrade impact. This patch adds no migrations or configuration changes beyond 0.63.1.
+
 ## 0.63.2
 
 - Manual CSV and Excel downloads in Data & analytics include property electricity prices. Prices keep their original intervals and precision.

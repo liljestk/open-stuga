@@ -739,76 +739,69 @@ describe("TimeseriesStore", () => {
   });
 
   it("upserts and reads immutable opening transitions with deterministic snapshots", async () => {
-    const openingRow = {
-      observation_id: "opening-event-1",
-      house_id: "house-1",
-      floor_id: "ground",
-      element_id: "front-door",
-      state: "open",
-      open_fraction: 1,
-      source: "tapo",
-      observed_at: new Date("2026-07-18T08:00:00.000Z"),
-      valid_until: null,
-      external_id: "contact-1",
-      connection_id: "tapo-main",
-      recorded_at: new Date("2026-07-18T08:00:01.000Z"),
-      metadata: {},
-    };
-    const pool = new FakePool(({ text }) => {
-      if (text.includes("INSERT INTO") && text.includes("opening_state_samples")) return queryResult([], 1);
-      if (text.includes("FROM \"telemetry\".\"opening_state_samples\"")) return queryResult([openingRow]);
-      return queryResult();
-    });
-    const store = storeFor(pool);
-    const record = {
-      observationId: "opening-event-1",
-      houseId: "house-1",
-      floorId: "ground",
-      elementId: "front-door",
-      state: "open" as const,
-      openFraction: 1,
-      source: "tapo",
-      observedAt: "2026-07-18T08:00:00.000Z",
-      validUntil: null,
-      externalId: "contact-1",
-      connectionId: "tapo-main",
-      recordedAt: "2026-07-18T08:00:01.000Z",
-    };
+    const database = new PGlite();
+    try {
+      for (const sql of buildBaseSchemaSql("telemetry")) await database.exec(sql);
+      const pool = new FakePool(async ({ text, values }) => {
+        const result = await database.query<Record<string, unknown>>(text, values);
+        return queryResult(result.rows, result.affectedRows);
+      });
+      const store = storeFor(pool);
+      const record = {
+        observationId: "opening-event-1",
+        houseId: "house-1",
+        floorId: "ground",
+        elementId: "front-door",
+        state: "open" as const,
+        openFraction: 1,
+        source: "tapo",
+        observedAt: FROM,
+        validUntil: null,
+        externalId: "contact-1",
+        connectionId: "tapo-main",
+        recordedAt: "2026-07-18T00:00:01.000Z",
+      };
 
-    await expect(store.upsertOpeningStateSamples([record])).resolves.toEqual({ attempted: 1, affected: 1 });
-    await expect(store.openingStateHistory({
-      houseId: "house-1",
-      from: FROM,
-      to: TO,
-    })).resolves.toEqual([expect.objectContaining(record)]);
-    await expect(store.openingStateSnapshot({
-      houseId: "house-1",
-      at: TO,
-    })).resolves.toEqual([expect.objectContaining(record)]);
-    const snapshotQuery = pool.queries.find(({ text }) => text.includes("DISTINCT ON")
-      && text.includes("opening_state_samples"))!;
-    expect(snapshotQuery.text).toContain("valid_until IS NULL OR valid_until > $2::TIMESTAMPTZ");
+      await expect(store.upsertOpeningStateSamples([record])).resolves.toEqual({ attempted: 1, affected: 1 });
+      await expect(store.upsertOpeningStateSamples([record])).resolves.toEqual({ attempted: 1, affected: 0 });
+      const updated = { ...record, recordedAt: "2026-07-18T00:00:02.000Z" };
+      await expect(store.upsertOpeningStateSamples([updated])).resolves.toEqual({ attempted: 1, affected: 1 });
+      await expect(store.openingStateHistory({
+        houseId: "house-1",
+        from: FROM,
+        to: TO,
+      })).resolves.toEqual([expect.objectContaining(updated)]);
+      await expect(store.openingStateSnapshot({
+        houseId: "house-1",
+        at: TO,
+      })).resolves.toEqual([expect.objectContaining(updated)]);
+      const snapshotQuery = pool.queries.find(({ text }) => text.includes("DISTINCT ON")
+        && text.includes("opening_state_samples"))!;
+      expect(snapshotQuery.text).toContain("valid_until IS NULL OR valid_until > $2::TIMESTAMPTZ");
 
-    const insert = pool.queries.find(({ text }) => text.includes("INSERT INTO")
-      && text.includes("opening_state_samples"))!;
-    expect(insert.text).toContain('ON CONFLICT ("observation_id", "observed_at") DO UPDATE');
-    expect(insert.values.slice(0, 12)).toEqual([
-      "opening-event-1",
-      "house-1",
-      "ground",
-      "front-door",
-      "2026-07-18T08:00:00.000Z",
-      "tapo",
-      "open",
-      1,
-      null,
-      "contact-1",
-      "tapo-main",
-      "2026-07-18T08:00:01.000Z",
-    ]);
-    const snapshot = pool.queries.find(({ text }) => text.includes("SELECT DISTINCT ON"))!;
-    expect(snapshot.text).toContain("observed_at DESC, ingested_at DESC, observation_id DESC");
-    expect(snapshot.values).toEqual(["house-1", TO, 10_000]);
+      const insert = pool.queries.find(({ text }) => text.includes("INSERT INTO")
+        && text.includes("opening_state_samples"))!;
+      expect(insert.text).toContain('ON CONFLICT ("observation_id", "observed_at") DO UPDATE');
+      expect(insert.values.slice(0, 12)).toEqual([
+        "opening-event-1",
+        "house-1",
+        "ground",
+        "front-door",
+        FROM,
+        "tapo",
+        "open",
+        1,
+        null,
+        "contact-1",
+        "tapo-main",
+        "2026-07-18T00:00:01.000Z",
+      ]);
+      const snapshot = pool.queries.find(({ text }) => text.includes("SELECT DISTINCT ON"))!;
+      expect(snapshot.text).toContain("observed_at DESC, ingested_at DESC, observation_id DESC");
+      expect(snapshot.values).toEqual(["house-1", TO, 10_000]);
+    } finally {
+      await database.close();
+    }
   });
 
   it("upserts and reads complete timestamped heat-pump states", async () => {
