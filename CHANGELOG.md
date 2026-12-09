@@ -4,7 +4,7 @@ All notable Stugu releases are recorded here.
 
 ## 0.64.0
 
-- Align analytics exports to the selected time interval. By default, cumulative energy meters report usage per period, power is time-weighted, and each other measurement uses its own calculation.
+- Align analytics exports to the selected time interval. By default, cumulative energy meters report usage apportioned between meter readings, power is time-weighted, and each other measurement uses its own calculation.
 - Export spot price, the retailer's applied spot margin, and the effective rate in separate columns, alongside readings in the same interval.
 - Preserve original numeric precision in scheduled CSVs and numeric negative values in analytics CSVs. Omit rows with no readings.
 - **Upgrade impact:** Analytics export files have updated column headings and include interval ends for aggregated rows. Update any downstream imports that match headers.

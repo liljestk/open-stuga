@@ -7,7 +7,7 @@ import type {
   Sensor,
   UnitSystem,
 } from "@climate-twin/contracts";
-import { analyticsExportBucketMs, ELECTRICITY_EXPORT_RATES, electricityExportRates } from "@climate-twin/contracts";
+import { analyticsExportBucketMs, ELECTRICITY_EXPORT_RATES, electricityExportRates, exportMeasurementValue } from "@climate-twin/contracts";
 import { bucketIntervalRates } from "@climate-twin/analytics-kernel";
 import { strToU8, zipSync } from "fflate";
 import { displayUnit, measurementLabel, toDisplayValue } from "./measurements";
@@ -152,7 +152,8 @@ function measurementRows(input: ExportTableInput, formatter: Intl.DateTimeFormat
     const definition = definitions.get(series.measurementId);
     if (!sensor || !definition) continue;
     for (const point of series.points) {
-      if (point.value === null || !Number.isFinite(point.value)) continue;
+      const value = exportMeasurementValue(series, point);
+      if (value === null || !Number.isFinite(value)) continue;
       const timestamp = Date.parse(point.timestamp);
       const period = rows.get(timestamp) ?? new Map<string, SensorExportRow>();
       const row = period.get(sensor.id) ?? exportRow({
@@ -161,7 +162,7 @@ function measurementRows(input: ExportTableInput, formatter: Intl.DateTimeFormat
         start: bucketMs ? Math.max(timestamp, Date.parse(start)) : timestamp,
         ...(bucketMs ? { end: Math.min(timestamp + bucketMs, Date.parse(end)) } : {}),
       });
-      row.values[definition.id] = toDisplayValue(point.value, definition, input.units);
+      row.values[definition.id] = toDisplayValue(value, definition, input.units);
       period.set(sensor.id, row);
       rows.set(timestamp, period);
     }

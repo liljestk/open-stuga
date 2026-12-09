@@ -166,8 +166,8 @@ describe("sensor data export", () => {
         resolution: "1h",
         series: [
           { ...result.series[0]!, measurementId: "energy", aggregation: "delta", points: [
-            { ...reading, value: 0.32 },
-            { ...reading, timestamp: "2026-07-01T13:00:00.000Z", value: 0 },
+            { ...reading, value: 0.24, consumptionKwh: 0.32 },
+            { ...reading, timestamp: "2026-07-01T13:00:00.000Z", value: 0.08, consumptionKwh: 0 },
           ] },
           { ...result.series[1]!, points: [
             { ...reading, value: 52.125 },

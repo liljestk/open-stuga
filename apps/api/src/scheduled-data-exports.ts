@@ -1,5 +1,5 @@
 import { reportBackgroundFailure, type FailureLog } from "./system-error-log.js";
-import { analyticsExportBucketMs, analyticsExportGroups, ANALYTICS_AGGREGATIONS, isOneOf, SCHEDULED_DATA_EXPORT_FREQUENCIES, SCHEDULED_DATA_EXPORT_PERIODS } from "@climate-twin/contracts";
+import { analyticsExportBucketMs, analyticsExportGroups, ANALYTICS_AGGREGATIONS, exportMeasurementValue, isOneOf, SCHEDULED_DATA_EXPORT_FREQUENCIES, SCHEDULED_DATA_EXPORT_PERIODS } from "@climate-twin/contracts";
 import { HttpError } from "./http-error.js";
 import { createHash, randomUUID } from "node:crypto";
 import {
@@ -281,7 +281,8 @@ function scheduledExportRows(series: ScheduledExportSeries["series"]) {
   const rows = new Map<string, { timestamp: string; sensorId: string; sensorName: string; values: Record<string, number> }>();
   for (const measurement of series) {
     for (const point of measurement.points) {
-      if (point.value === null || !Number.isFinite(point.value)) continue;
+      const value = exportMeasurementValue(measurement, point);
+      if (value === null || !Number.isFinite(value)) continue;
       const key = JSON.stringify([measurement.entityId, point.timestamp]);
       const row = rows.get(key) ?? {
         timestamp: point.timestamp,
@@ -289,7 +290,7 @@ function scheduledExportRows(series: ScheduledExportSeries["series"]) {
         sensorName: measurement.entityLabel,
         values: {},
       };
-      row.values[measurement.measurementId] = point.value;
+      row.values[measurement.measurementId] = value;
       rows.set(key, row);
     }
   }

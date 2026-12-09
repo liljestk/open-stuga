@@ -81,4 +81,4 @@ export { ANALYTICS_RELATIVE_RANGES, isAnalyticsResolution, isAnalyticsViewDefini
 export type { AnalyticsRelativeRange, AnalyticsViewRange, AnalyticsViewDefinition, SavedAnalyticsView } from "./analytics-views.js";
 export { isAnalyticsDistribution } from "./analytics-distribution.js";
 
-export { allowedAnalyticsAggregations, analyticsDefinitionSemantics, analyticsExportGroups, analyticsExportBucketMs, ELECTRICITY_EXPORT_RATES, electricityExportRates } from "./analytics-export.js";
+export { allowedAnalyticsAggregations, analyticsDefinitionSemantics, analyticsExportGroups, analyticsExportBucketMs, ELECTRICITY_EXPORT_RATES, electricityExportRates, exportMeasurementValue } from "./analytics-export.js";

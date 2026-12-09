@@ -433,30 +433,44 @@ export function orderedAnalyticsSql(schema: string, source: OrderedAnalyticsSour
         COALESCE(previous_last_at, boundary.opening_at) AS consumption_previous_at,
         COALESCE(previous_last_value, boundary.opening_value) AS consumption_previous_value
       FROM sequenced JOIN consumption_boundaries boundary USING (sensor_id,metric)
-    ), consumption_parts AS (
-      -- Counter increments are retained before any averaging, including resets
-      -- within a stored bucket. Power uses <=15-minute states and a bounded
-      -- last-value hold; its tails are split across display bucket boundaries.
-      SELECT sensor_id, metric, summary_target, target_bucket AS bucket_start,
-        CASE WHEN metric = 'energy' THEN internal_counter_consumption + CASE
-          WHEN consumption_previous_value IS NULL THEN 0
-          WHEN first_value >= consumption_previous_value THEN first_value - consumption_previous_value
-          ELSE GREATEST(0, first_value) END * COALESCE(
-            EXTRACT(EPOCH FROM (first_at - GREATEST(consumption_previous_at, $2::TIMESTAMPTZ)))
-              / NULLIF(EXTRACT(EPOCH FROM (first_at - consumption_previous_at)), 0), 0)
-          WHEN minimum < 0 THEN NULL
-          ELSE weighted_value_seconds / 3600000.0 END AS consumption_kwh
-      FROM consumption_sequenced WHERE metric IN ('energy', 'power')
+    ), counter_intervals AS (
+      SELECT sensor_id, metric, summary_target, target_width,
+        consumption_previous_at AS start_at, first_at AS end_at,
+        CASE WHEN first_value >= consumption_previous_value THEN first_value - consumption_previous_value
+          ELSE GREATEST(0, first_value) END AS kwh
+      FROM consumption_sequenced
+      WHERE metric = 'energy' AND consumption_previous_at < first_at
+        AND consumption_previous_value >= 0 AND first_value >= 0
       UNION ALL
-      SELECT sensor_id, metric, target.summary_target,
-        date_bin(target.target_width, $3::TIMESTAMPTZ - INTERVAL '1 microsecond', TIMESTAMPTZ '1970-01-01 00:00:00+00'),
+      SELECT sensor_id, metric, target.summary_target, target.target_width,
+        closing_previous_at, $3::TIMESTAMPTZ,
         CASE WHEN closing_value >= closing_previous_value THEN closing_value - closing_previous_value
-          ELSE closing_value END * EXTRACT(EPOCH FROM (
-            $3::TIMESTAMPTZ - GREATEST(closing_previous_at, $2::TIMESTAMPTZ)
-          )) / EXTRACT(EPOCH FROM ($3::TIMESTAMPTZ - closing_previous_at))
+          ELSE closing_value END
       FROM consumption_boundaries JOIN targets target USING (sensor_id, metric)
       WHERE metric = 'energy'
         AND closing_value >= 0 AND closing_previous_value >= 0 AND closing_previous_at < $3::TIMESTAMPTZ
+    ), consumption_parts AS (
+      -- A target boundary can split the connection between stored counter
+      -- states. Increases within a state already belong to one target bucket.
+      SELECT sensor_id, metric, summary_target, target_bucket AS bucket_start, internal_counter_consumption AS consumption_kwh
+      FROM consumption_sequenced WHERE metric = 'energy' AND sample_count > 1
+      UNION ALL
+      SELECT segment.sensor_id, segment.metric, segment.summary_target, bucket.bucket_start,
+        segment.kwh * (EXTRACT(EPOCH FROM (
+          LEAST(segment.end_at, bucket.bucket_start + segment.target_width)
+            - GREATEST(segment.start_at, $2::TIMESTAMPTZ, bucket.bucket_start)
+        )) / EXTRACT(EPOCH FROM (segment.end_at - segment.start_at)))
+      FROM counter_intervals segment
+      CROSS JOIN LATERAL generate_series(
+        date_bin(segment.target_width, GREATEST(segment.start_at, $2::TIMESTAMPTZ), TIMESTAMPTZ '1970-01-01 00:00:00+00'),
+        date_bin(segment.target_width, segment.end_at - INTERVAL '1 microsecond', TIMESTAMPTZ '1970-01-01 00:00:00+00'),
+        segment.target_width
+      ) AS bucket(bucket_start)
+      WHERE segment.end_at > $2::TIMESTAMPTZ
+      UNION ALL
+      SELECT sensor_id, metric, summary_target, target_bucket AS bucket_start,
+        CASE WHEN minimum < 0 THEN NULL ELSE weighted_value_seconds / 3600000.0 END
+      FROM consumption_sequenced WHERE metric = 'power'
       UNION ALL
       SELECT boundary.sensor_id, boundary.metric, target.summary_target, bucket.bucket_start,
         CASE WHEN opening_value < 0 THEN NULL ELSE opening_value * EXTRACT(EPOCH FROM (

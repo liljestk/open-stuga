@@ -118,7 +118,7 @@ describe("analytics query API", () => {
       measurementIds: ["energy"], resolution: "2m", aggregation: "delta",
       range: { start: "2026-07-19T10:00:00.000Z", end: "2026-07-19T10:06:00.000Z", timezone: "UTC" },
     })).expect(200);
-    expect(response.body.series[0].points.map((point: { consumptionKwh: number }) => point.consumptionKwh)).toEqual([1, 1, 2]);
+    expect(response.body.series[0].points.map((point: { consumptionKwh: number }) => point.consumptionKwh)).toEqual([2, 1, 1]);
   });
 
   it("returns bounded power consumption across empty SQLite display buckets", async () => {

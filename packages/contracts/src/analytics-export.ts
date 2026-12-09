@@ -1,4 +1,4 @@
-import type { AggregationSemantic, AnalyticsAggregation, MeasurementDefinition, MeasurementKind } from "./measurement-analytics.js";
+import type { AggregationSemantic, AnalyticsAggregation, AnalyticsPoint, AnalyticsSeries, MeasurementDefinition, MeasurementKind } from "./measurement-analytics.js";
 import type { HomeElectricityPricePoint, PropertyElectricityPricePoint } from "./property-inventory.js";
 
 const analyticsAggregations: Record<MeasurementKind, readonly AnalyticsAggregation[]> = {
@@ -41,6 +41,13 @@ export function analyticsExportGroups(
     groups.set(aggregation, ids);
   }
   return [...groups].map(([aggregation, measurementIds]) => ({ aggregation, measurementIds }));
+}
+
+/** Meter usage is assigned to the time between observations, including across bucket boundaries. */
+export function exportMeasurementValue(series: Pick<AnalyticsSeries, "measurementId" | "aggregation">, point: AnalyticsPoint): number | null {
+  return series.measurementId === "energy" && series.aggregation === "delta"
+    ? point.consumptionKwh ?? null
+    : point.value;
 }
 
 export function analyticsExportBucketMs(resolution: string): number | null {
