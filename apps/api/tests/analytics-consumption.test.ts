@@ -61,11 +61,11 @@ describe("consumption before history aggregation", () => {
       rows[2] = { ...rows[2]!, source: "api" };
       for (const input of [rows, [...rows].reverse()]) {
         expect([...analyticsConsumptionBuckets(input, "energy", 10 * 60_000, base + 40 * 60_000)])
-          .toEqual([[base, 0], [base + 10 * 60_000, null], [base + 20 * 60_000, null], [base + 30 * 60_000, 1]]);
+          .toEqual([[base, null], [base + 10 * 60_000, null], [base + 20 * 60_000, 1]]);
       }
     }
     expect([...analyticsConsumptionBuckets(samples("energy", [[0, 100], [0, 100], [10, 101]]), "energy", 10 * 60_000, base + 20 * 60_000)])
-      .toEqual([[base, 0], [base + 10 * 60_000, 1]]);
+      .toEqual([[base, 1]]);
   });
 
   it("uses authoritative ingestion order in archive states while raw conflicts stay unavailable", async () => {

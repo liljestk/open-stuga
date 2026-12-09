@@ -38,7 +38,8 @@ it("uses canonical observations for both prepared archive display and summary, i
     expect(result.series[0]).toMatchObject({ sampleCount: 3, excludedSampleCount: 1, buckets: [{ value: 16 }] });
     expect(result.series[1]).toMatchObject({ sampleCount: 3, excludedSampleCount: 0, buckets: [{ value: 4 }] });
     expect(result.summary?.series[0]?.buckets.map(({ value }) => value)).toEqual([12, 16, 20]);
-    expect(result.summary?.series[1]?.buckets.map(({ value }) => value)).toEqual([null, 3, 1]);
+    expect(result.summary?.series[1]?.buckets.map(({ value }) => value)).toEqual([null, 3, null, 1]);
+    expect(result.summary?.series[1]?.buckets.map(({ consumptionKwh }) => consumptionKwh)).toEqual([3, 0.5, 0.5, null]);
     pool.queries.length = 0;
     const live = await store.measurementAnalyticsRollup({ ...input, dataMode: "live" });
     expect(live.series[0]).toMatchObject({ sampleCount: 2, excludedSampleCount: 1, buckets: [{ value: 14 }] });
