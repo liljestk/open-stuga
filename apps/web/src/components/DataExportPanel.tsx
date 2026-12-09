@@ -230,12 +230,17 @@ function priceWarnings(count: number, table: SensorExportTable, t: ReturnType<ty
 
 function ExportPreviewTable({ preview, rows }: { preview: SensorExportTable; rows: SensorExportTable["rows"] }) {
   const { t, locale } = useI18n();
-  const numberFormatter = useMemo(() => new Intl.NumberFormat(locale, { maximumFractionDigits: 12 }), [locale]);
+  const formatters = useMemo(() => preview.columns.map(({ precision }) =>
+    new Intl.NumberFormat(locale, { maximumFractionDigits: precision }),
+  ), [locale, preview.columns]);
+  const smallNumber = useMemo(() => new Intl.NumberFormat(locale, { maximumSignificantDigits: 3 }), [locale]);
   return <div className="data-export-table-wrap" role="region" aria-label={t("dataExport.previewTable")} tabIndex={0}><table>
             <thead><tr><th scope="col">{preview.labels.localTime}</th><th scope="col">{preview.labels.utcTime}</th>{preview.labels.endTime && <th scope="col">{preview.labels.endTime}</th>}<th scope="col">{preview.labels.sensorName}</th><th scope="col">{preview.labels.sensorId}</th>{preview.columns.map((column) => <th key={column.id} scope="col">{column.label}{column.aggregation && <small>{column.aggregation}</small>}{column.unit && <small>{column.unit}</small>}</th>)}</tr></thead>
-            <tbody>{rows.map((row) => <tr key={`${row.sensorId}-${row.timestamp}`}><td><time dateTime={row.timestamp}>{row.localTimestamp}</time></td><td><time dateTime={row.timestamp}>{row.timestamp}</time></td>{preview.labels.endTime && <td>{row.endTimestamp}</td>}<th scope="row">{row.sensorName}</th><td>{row.sensorId}</td>{preview.columns.map((column) => {
+            <tbody>{rows.map((row) => <tr key={`${row.sensorId}-${row.timestamp}`}><td><time dateTime={row.timestamp}>{row.localTimestamp}</time></td><td><time dateTime={row.timestamp}>{row.timestamp}</time></td>{preview.labels.endTime && <td>{row.endTimestamp}</td>}<th scope="row">{row.sensorName}</th><td>{row.sensorId}</td>{preview.columns.map((column, index) => {
               const value = row.values[column.id];
-              return <td key={column.id} className={value == null ? "missing" : undefined}>{value == null ? "—" : numberFormatter.format(value)}</td>;
+              const underPrecision = value && Math.abs(value) < 0.5 * 10 ** -column.precision;
+              const formatter = underPrecision ? smallNumber : formatters[index]!;
+              return <td key={column.id} className={value == null ? "missing" : undefined}>{value == null ? "—" : formatter.format(value)}</td>;
             })}</tr>)}</tbody>
           </table></div>;
 }

@@ -26,6 +26,7 @@ export interface SensorExportColumn {
   id: string;
   label: string;
   unit: string;
+  precision: number;
   aggregation?: string;
 }
 
@@ -114,11 +115,12 @@ function exportMeasurementColumns(input: ExportTableInput, sensorPricePresent: b
         id: definition.id,
         label: exportMeasurementLabel(definition, input, aggregation),
         unit: displayUnit(definition, input.units),
+        precision: definition.precision,
         ...(aggregationLabel ? { aggregation: aggregationLabel } : {}),
       };
     });
   const price = input.propertyPrices;
-  if (price) columns.push(...ELECTRICITY_EXPORT_RATES.map((id) => ({ id, label: price.rateLabels[id], unit: "€/kWh" })));
+  if (price) columns.push(...ELECTRICITY_EXPORT_RATES.map((id) => ({ id, label: price.rateLabels[id], unit: "€/kWh", precision: 6 })));
   return columns;
 }
 
