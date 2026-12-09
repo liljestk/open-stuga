@@ -110,9 +110,10 @@ describe("rate schedules in local time", () => {
     }, [spot], HELSINKI);
     expect(point.effectivePriceCentsPerKwh).toBeCloseTo(10.39, 12);
     expect(point.effectivePriceEurPerKwh).toBeCloseTo(0.1039, 12);
+    expect(point.spotMarginCentsPerKwh).toBe(0.6);
     expect(point.components).toEqual({ energyCentsPerKwh: 4.6, networkCentsPerKwh: 3, taxCentsPerKwh: 2.79 });
     const missing = effectivePriceAt(4, { timestamp: Date.parse("2026-07-01T10:00:00Z"), versions: [version({ energy: null })], timeZone: HELSINKI });
-    expect(missing).toEqual({ energyCentsPerKwh: null, networkCentsPerKwh: null, taxCentsPerKwh: null, totalCentsPerKwh: 4 });
+    expect(missing).toEqual({ spotMarginCentsPerKwh: null, energyCentsPerKwh: null, networkCentsPerKwh: null, taxCentsPerKwh: null, totalCentsPerKwh: 4 });
   });
 });
 

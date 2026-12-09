@@ -48,7 +48,7 @@ describe("hourly spreading", () => {
 });
 
 describe("consumption buckets", () => {
-  it("credits counter increments to the later reading's bucket and prorates the opening interval", () => {
+  it("splits counter increments across the elapsed intervals and clips the opening interval", () => {
     const buckets = consumptionBuckets([
       { at: 0, value: 100 },
       { at: 10 * minute, value: 102 },
@@ -56,9 +56,9 @@ describe("consumption buckets", () => {
       { at: 35 * minute, value: 1.5 },
     ], "counter", quarter, 35 * minute, 5 * minute);
     expect([...buckets]).toEqual([
-      [0, 1],
-      [quarter, 0.5],
-      [2 * quarter, 1],
+      [0, 1.25],
+      [quarter, 0.25 + 10 / 15],
+      [2 * quarter, 5 / 15],
     ]);
   });
 

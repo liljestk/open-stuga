@@ -1,5 +1,5 @@
 import { reportBackgroundFailure, type FailureLog } from "./system-error-log.js";
-import { ANALYTICS_AGGREGATIONS, isOneOf, SCHEDULED_DATA_EXPORT_FREQUENCIES, SCHEDULED_DATA_EXPORT_PERIODS } from "@climate-twin/contracts";
+import { analyticsExportBucketMs, analyticsExportGroups, ANALYTICS_AGGREGATIONS, exportMeasurementValue, isOneOf, SCHEDULED_DATA_EXPORT_FREQUENCIES, SCHEDULED_DATA_EXPORT_PERIODS } from "@climate-twin/contracts";
 import { HttpError } from "./http-error.js";
 import { createHash, randomUUID } from "node:crypto";
 import {
@@ -245,14 +245,6 @@ function allowedAggregations(definition: MeasurementDefinition): ReadonlySet<Ana
   }
 }
 
-function resolutionMilliseconds(resolution: string): number | null {
-  if (resolution === "raw") return null;
-  if (resolution === "1h") return 3_600_000;
-  if (resolution === "1d") return 86_400_000;
-  const minutes = Number(/^(\d{1,4})m$/u.exec(resolution)?.[1]);
-  return Number.isSafeInteger(minutes) && minutes >= 1 && minutes <= 1_440 ? minutes * 60_000 : null;
-}
-
 function periodMilliseconds(period: ScheduledDataExportPeriod): number {
   if (period === "24h") return 86_400_000;
   if (period === "7d") return 7 * 86_400_000;
@@ -262,7 +254,8 @@ function periodMilliseconds(period: ScheduledDataExportPeriod): number {
 
 function csvCell(value: string | number | null): string {
   if (value === null) return "";
-  const text = String(value);
+  if (typeof value === "number") return String(value);
+  const text = value;
   const safe = /^[=+\-@]/u.test(text) ? `'${text}` : text;
   return /[",\r\n]/u.test(safe) ? `"${safe.replaceAll('"', '""')}"` : safe;
 }
@@ -273,43 +266,56 @@ function localTimestamp(value: string, timeZone: string): string {
   return `${part("year")}-${part("month")}-${part("day")} ${part("hour")}:${part("minute")}:${part("second")}`;
 }
 
-export function scheduledDataExportCsv(
-  response: AnalyticsQueryResponse,
-  definitions: readonly MeasurementDefinition[],
-  timeZone: string,
-): string {
-  const definitionMap = new Map(definitions.map((definition) => [definition.id, definition]));
-  const columns = definitions.map((definition) => ({
-    id: definition.id,
-    label: definition.labels.en ?? Object.values(definition.labels)[0] ?? definition.id,
-    unit: definition.unit,
-    precision: definition.precision,
-  }));
-  const rows = new Map<string, { timestamp: string; sensorId: string; sensorName: string; values: Record<string, number | null> }>();
-  for (const series of response.series) {
-    for (const point of series.points) {
-      const key = JSON.stringify([series.entityId, point.timestamp]);
+type ScheduledExportSeries = Pick<AnalyticsQueryResponse, "series" | "resolvedRange" | "resolution">;
+
+function scheduledExportHeading(definition: MeasurementDefinition, aggregation?: AnalyticsQueryResponse["series"][number]["aggregation"]): string {
+  const name = definition.labels.en ?? Object.values(definition.labels)[0] ?? definition.id;
+  const label = definition.id === "energy"
+    ? (aggregation === "delta" ? "Electricity used" : "Energy meter reading")
+    : name;
+  return [label, aggregation && aggregation !== "raw" ? `· ${aggregation.replaceAll("_", " ")}` : "", definition.unit ? `(${definition.unit})` : ""]
+    .filter(Boolean).join(" ");
+}
+
+function scheduledExportRows(series: ScheduledExportSeries["series"]) {
+  const rows = new Map<string, { timestamp: string; sensorId: string; sensorName: string; values: Record<string, number> }>();
+  for (const measurement of series) {
+    for (const point of measurement.points) {
+      const value = exportMeasurementValue(measurement, point);
+      if (value === null || !Number.isFinite(value)) continue;
+      const key = JSON.stringify([measurement.entityId, point.timestamp]);
       const row = rows.get(key) ?? {
         timestamp: point.timestamp,
-        sensorId: series.entityId,
-        sensorName: series.entityLabel,
+        sensorId: measurement.entityId,
+        sensorName: measurement.entityLabel,
         values: {},
       };
-      const precision = definitionMap.get(series.measurementId)?.precision ?? 3;
-      const factor = 10 ** Math.min(6, Math.max(0, precision));
-      row.values[series.measurementId] = point.value === null ? null : Math.round((point.value + Number.EPSILON) * factor) / factor;
+      row.values[measurement.measurementId] = value;
       rows.set(key, row);
     }
   }
+  return [...rows.values()].sort((left, right) => left.timestamp.localeCompare(right.timestamp)
+    || left.sensorName.localeCompare(right.sensorName) || left.sensorId.localeCompare(right.sensorId));
+}
+
+export function scheduledDataExportCsv(
+  response: ScheduledExportSeries,
+  definitions: readonly MeasurementDefinition[],
+  timeZone: string,
+): string {
+  const aggregations = new Map(response.series.map(({ measurementId, aggregation }) => [measurementId, aggregation]));
+  const duration = analyticsExportBucketMs(response.resolution);
+  const { start, end } = response.resolvedRange;
   const output: Array<Array<string | number | null>> = [[
-    "Home time", "UTC timestamp", "Sensor name", "Sensor ID",
-    ...columns.map((column) => `${column.label}${column.unit ? ` (${column.unit})` : ""}`),
+    "Home time", "UTC timestamp", ...(duration ? ["UTC interval end"] : []), "Sensor name", "Sensor ID",
+    ...definitions.map((definition) => scheduledExportHeading(definition, aggregations.get(definition.id))),
   ]];
-  for (const row of [...rows.values()].sort((left, right) => left.timestamp.localeCompare(right.timestamp)
-    || left.sensorName.localeCompare(right.sensorName) || left.sensorId.localeCompare(right.sensorId))) {
+  for (const row of scheduledExportRows(response.series)) {
+    const timestamp = duration && row.timestamp < start ? start : row.timestamp;
+    const intervalEnd = duration ? new Date(Math.min(Date.parse(row.timestamp) + duration, Date.parse(end))).toISOString() : null;
     output.push([
-      localTimestamp(row.timestamp, timeZone), row.timestamp, row.sensorName, row.sensorId,
-      ...columns.map((column) => row.values[column.id] ?? null),
+      localTimestamp(timestamp, timeZone), timestamp, ...(intervalEnd ? [intervalEnd] : []), row.sensorName, row.sensorId,
+      ...definitions.map((definition) => row.values[definition.id] ?? null),
     ]);
   }
   return `\uFEFF${output.map((row) => row.map(csvCell).join(",")).join("\r\n")}\r\n`;
@@ -607,15 +613,15 @@ export class ScheduledDataExportService {
     const end = endedAt.toISOString();
     const start = new Date(endedAt.getTime() - periodMilliseconds(schedule.period)).toISOString();
     const readOptions = await this.#exportReadOptions(dataMode);
-    const response = await executeAnalyticsQuery({
+    const groups = analyticsExportGroups(definitions as MeasurementDefinition[], schedule.resolution === "raw" ? "default" : schedule.aggregation);
+    const responses = await Promise.all(groups.map((group) => executeAnalyticsQuery({
       request: {
         apiVersion: "1.0",
         dataMode,
         scope: { kind: "house", id: schedule.houseId, entityIds: schedule.sensorIds },
-        measurementIds: schedule.measurementIds,
+        ...group,
         range: { start, end, timezone: timeZone },
         resolution: schedule.resolution,
-        aggregation: schedule.resolution === "raw" ? "default" : schedule.aggregation,
         qualityFilter: { include: ["good", "estimated"] },
         include: ["series", "summary", "quality", "provenance"],
         maxPointsPerSeries: 5_000,
@@ -625,17 +631,21 @@ export class ScheduledDataExportService {
       definitions: definitions as MeasurementDefinition[],
       telemetryReader: this.#telemetryReader,
       generatedAt: endedAt.toISOString(),
-      sourcePointLimit: MAX_EXPORT_SOURCE_POINTS,
+      sourcePointLimit: Math.floor(MAX_EXPORT_SOURCE_POINTS / groups.length),
       ...readOptions,
-    }).catch((error: unknown) => {
+    }))).catch((error: unknown) => {
       this.#requireExportDataMode(dataMode);
       throw error;
     });
-    if (readOptions.lineage === "verified" && response.provenance.some(({ archiveState }) => archiveState === "failed" || archiveState === "not-ready")) {
+    if (readOptions.lineage === "verified" && responses.flatMap(({ provenance }) => provenance).some(({ archiveState }) => archiveState === "failed" || archiveState === "not-ready")) {
       this.#requireExportDataMode(dataMode);
       throw verifiedExportStorageUnavailable();
     }
-    const csv = scheduledDataExportCsv(response, definitions as MeasurementDefinition[], timeZone);
+    const csv = scheduledDataExportCsv({
+      series: responses.flatMap(({ series }) => series),
+      resolvedRange: { start, end, timezone: timeZone },
+      resolution: schedule.resolution,
+    }, definitions as MeasurementDefinition[], timeZone);
     if (Buffer.byteLength(csv, "utf8") > MAX_EXPORT_BYTES) {
       throw new Error("The scheduled export exceeds the 64 MiB export limit");
     }
@@ -643,7 +653,7 @@ export class ScheduledDataExportService {
     return {
       csv,
       outputName: `${prefix}-${slug(houseName)}-${start.slice(0, 10)}-${end.slice(0, 10)}-${schedule.resolution}-${schedule.aggregation}-${runId.slice(0, 8)}.csv`,
-      rows: response.quality.sampleCount,
+      rows: responses.reduce((count, item) => count + item.quality.sampleCount, 0),
     };
   }
 
@@ -730,12 +740,12 @@ export class ScheduledDataExportService {
     const definitions = (measurementIds as string[]).map((id) => this.#database.getMeasurementDefinition(id));
     if (definitions.some((definition) => !definition?.enabled || definition.genericHistoryEnabled === false || definition.genericStatsEnabled === false)) throw new ScheduledDataExportError(422, "INVALID_SCHEDULED_EXPORT_SCOPE", "A selected measurement cannot be exported");
     const resolution = typeof body.resolution === "string" ? body.resolution : "";
-    if (resolution !== "raw" && resolution !== "1h" && resolution !== "1d" && resolutionMilliseconds(resolution) === null) throw new ScheduledDataExportError(400, "INVALID_SCHEDULED_EXPORT", "resolution is not supported");
+    if (resolution !== "raw" && resolution !== "1h" && resolution !== "1d" && analyticsExportBucketMs(resolution) === null) throw new ScheduledDataExportError(400, "INVALID_SCHEDULED_EXPORT", "resolution is not supported");
     const aggregation = body.aggregation;
     if (!isOneOf(aggregation, ANALYTICS_AGGREGATIONS)) throw new ScheduledDataExportError(400, "INVALID_SCHEDULED_EXPORT", "aggregation is not supported");
     if (resolution === "raw" && aggregation !== "default" && aggregation !== "last") throw new ScheduledDataExportError(422, "INVALID_SCHEDULED_EXPORT", "Raw exports cannot use a bucket aggregation");
     if (resolution !== "raw" && definitions.some((definition) => !allowedAggregations(definition!).has(aggregation))) throw new ScheduledDataExportError(422, "INVALID_SCHEDULED_EXPORT", "The selected measurements do not share that aggregation");
-    const bucketMs = resolutionMilliseconds(resolution);
+    const bucketMs = analyticsExportBucketMs(resolution);
     if (bucketMs && Math.ceil(periodMilliseconds(period) / bucketMs) + 1 > 5_000) throw new ScheduledDataExportError(422, "SCHEDULED_EXPORT_TOO_LARGE", "Choose a coarser resolution or shorter export period");
     const retentionCount = Number(body.retentionCount);
     if (!Number.isSafeInteger(retentionCount) || retentionCount < 1 || retentionCount > 365) throw new ScheduledDataExportError(400, "INVALID_SCHEDULED_EXPORT", "retentionCount must be from 1 to 365");

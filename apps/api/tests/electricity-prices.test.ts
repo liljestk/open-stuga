@@ -496,6 +496,7 @@ describe("property electricity prices", () => {
       expect.objectContaining({
         propertyId: "property-main",
         rawPriceCentsPerKwh: 8,
+        spotMarginCentsPerKwh: 1.25,
         effectivePriceCentsPerKwh: 14.5,
         effectivePriceEurPerKwh: 0.145,
         components: { energyCentsPerKwh: 9.25, networkCentsPerKwh: 3, taxCentsPerKwh: 2.25 },
@@ -513,6 +514,7 @@ describe("property electricity prices", () => {
       }),
     ]);
     expect(home.body.prices[0]).not.toHaveProperty("rawPriceCentsPerKwh");
+    expect(home.body.prices[0]).not.toHaveProperty("spotMarginCentsPerKwh");
   });
 
   it("calculates cumulative cost from time-aligned meter deltas and persisted interval prices", async () => {

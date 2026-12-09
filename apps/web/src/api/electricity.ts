@@ -18,9 +18,15 @@ function tariffResponse(body: unknown, endpoint: string): PropertyElectricityTar
   return { tariff: expectShape(record.tariff, isPropertyElectricityTariff, endpoint), timeZone: record.timeZone };
 }
 
+const propertyElectricity = (propertyId: string, signal?: AbortSignal, range?: Pick<TimeRangeQuery, "from" | "to">) => request(
+  `${electricityPath(propertyId)}${range ? `?${new URLSearchParams(range)}` : ""}`,
+  fields({ config: propertyElectricityConfigShape, current: nullable(propertyElectricityPricePointShape), prices: arrayOf(propertyElectricityPricePointShape) }),
+  withSignal(signal),
+);
+
 /** Property electricity contracts, tariffs and invoices, Home prices, costs, summaries, projections and the energy optimizer. */
 export const electricityApi = {
-  propertyElectricity: (propertyId: string, signal?: AbortSignal) => request(`/properties/${encodeURIComponent(propertyId)}/electricity`, fields({ config: propertyElectricityConfigShape, current: nullable(propertyElectricityPricePointShape), prices: arrayOf(propertyElectricityPricePointShape) }), withSignal(signal)),
+  propertyElectricity,
   houseElectricityPrice: (houseId: string, { from, to, signal }: Partial<Omit<TimeRangeQuery, "limit">> = {}) => request(`/houses/${encodeURIComponent(houseId)}/electricity-price${from || to ? `?${new URLSearchParams({ ...(from ? { from } : {}), ...(to ? { to } : {}) })}` : ""}`, fields({ current: nullable(homeElectricityPricePointShape), prices: optional(arrayOf(homeElectricityPricePointShape)) }), withSignal(signal)),
   houseEnergyCost: async (houseId: string, { sensorId, from, to, signal }: Omit<TimeRangeQuery, "limit"> & { sensorId: string }) => (await request(`/houses/${encodeURIComponent(houseId)}/energy-cost?${new URLSearchParams({ sensorId, from, to })}`, fields({ cost: homeEnergyCostShape }), withSignal(signal))).cost,
   houseEnergySummary: async (houseId: string, { from, to, signal }: Omit<TimeRangeQuery, "limit">) => (await request(`/houses/${encodeURIComponent(houseId)}/energy-summary?${new URLSearchParams({ from, to })}`, fields({ summary: homeEnergySummaryShape }), withSignal(signal))).summary,

@@ -48,9 +48,8 @@ export type ConsumptionSource = "counter" | "power";
  * Attributes consumption to fixed-width buckets from ordered observations,
  * never from averaged counters.
  *
- * - `counter` readings (cumulative kWh): each increase between consecutive
- *   readings belongs to the bucket of the later reading. The interval that
- *   straddles `start` is prorated by the share of it inside the range.
+ * - `counter` readings (cumulative kWh): each increase is spread evenly over
+ *   the elapsed time between the readings and clipped to the requested range.
  * - `power` readings (W): each reading holds until the next one, at most
  *   {@link POWER_HOLD_MS}, and its energy is split across bucket boundaries.
  *
@@ -82,15 +81,15 @@ export function consumptionBuckets(
     const current = ordered[index]!;
     const at = current.at;
     if (source === "counter") {
-      if (at < start || at > end) continue;
       const previous = ordered[index - 1];
-      const fullDelta = current.value === null || previous?.value === null ? null
-        : previous ? counterIncrement(previous.value, current.value).increment : 0;
-      const fraction = previous ? (at - Math.max(start, previous.at)) / (at - previous.at) : 1;
-      const delta = fullDelta === null ? null : fullDelta * Math.max(0, fraction);
-      // A reading exactly at the exclusive end closes the final interval but
-      // does not become an ordinary sample in the following bucket.
-      add(Math.floor(Math.min(at, end - 1) / bucketMs) * bucketMs, delta);
+      if (!previous || at <= start || at > end) continue;
+      const from = Math.max(start, previous.at);
+      const delta = current.value === null || previous.value === null ? null
+        : counterIncrement(previous.value, current.value).increment;
+      for (let bucket = Math.floor(from / bucketMs) * bucketMs; bucket < at; bucket += bucketMs) {
+        const overlap = Math.min(at, bucket + bucketMs) - Math.max(from, bucket);
+        add(bucket, delta === null ? null : delta * (overlap / (at - previous.at)));
+      }
     } else {
       const until = Math.min(end, at + POWER_HOLD_MS, ordered[index + 1]?.at ?? end);
       for (let bucket = Math.floor(Math.max(at, start) / bucketMs) * bucketMs; bucket < until; bucket += bucketMs) {

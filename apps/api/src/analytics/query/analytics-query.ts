@@ -1,4 +1,4 @@
-import { ANALYTICS_AGGREGATIONS, isOneOf } from "@climate-twin/contracts";
+import { ANALYTICS_AGGREGATIONS, allowedAnalyticsAggregations, analyticsDefinitionSemantics, isOneOf } from "@climate-twin/contracts";
 import { HttpError } from "../../http-error.js";
 import {
   counterDelta,
@@ -17,7 +17,6 @@ import {
 } from "@climate-twin/analytics-kernel";
 import { analyticsConsumptionBuckets } from "./consumption.js";
 import type {
-  AggregationSemantic,
   AnalyticsAggregation,
   AnalyticsCoverageRequest,
   AnalyticsPoint,
@@ -29,7 +28,6 @@ import type {
   AnalyticsSummary,
   AnalyticsSummaryBasis,
   MeasurementDefinition,
-  MeasurementKind,
   MeasurementSample,
   QualityFlag,
 } from "@climate-twin/contracts";
@@ -240,18 +238,6 @@ export function parseAnalyticsCoverageRequest(value: unknown): AnalyticsCoverage
   };
 }
 
-export function analyticsDefinitionSemantics(definition: MeasurementDefinition): {
-  kind: MeasurementKind;
-  aggregation: AggregationSemantic;
-} {
-  if (definition.kind && definition.defaultAggregation) {
-    return { kind: definition.kind, aggregation: definition.defaultAggregation };
-  }
-  if (definition.id === "energy") return { kind: "cumulative_counter", aggregation: "delta" };
-  if (definition.id === "power") return { kind: "rate", aggregation: "time_weighted_mean" };
-  return { kind: "gauge", aggregation: "mean" };
-}
-
 export function resolveAnalyticsAggregation(
   definition: MeasurementDefinition,
   requested: AnalyticsAggregation,
@@ -261,15 +247,7 @@ export function resolveAnalyticsAggregation(
   if (aggregation === "duration" || aggregation === "custom") {
     throw new AnalyticsQueryError(422, "UNSUPPORTED_ANALYTICS_AGGREGATION", `${aggregation} is not available in the interactive query path`);
   }
-  const allowed: Record<MeasurementKind, ReadonlySet<string>> = {
-    gauge: new Set(["mean", "last", "min", "max"]),
-    rate: new Set(["mean", "time_weighted_mean", "last", "min", "max"]),
-    increment: new Set(["sum", "last", "min", "max"]),
-    cumulative_counter: new Set(["delta", "last", "min", "max"]),
-    binary_state: new Set(["last", "mean"]),
-    categorical_state: new Set(["last"]),
-  };
-  if (!allowed[semantics.kind].has(aggregation)) {
+  if (!allowedAnalyticsAggregations(definition).some((candidate) => candidate === aggregation)) {
     throw new AnalyticsQueryError(
       422,
       "INVALID_MEASUREMENT_AGGREGATION",
