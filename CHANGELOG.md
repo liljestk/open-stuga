@@ -2,6 +2,11 @@
 
 All notable Stugu releases are recorded here.
 
+## 0.63.4
+
+- Publishes the door and window archive repair and the manual CSV and Excel property price export fixes.
+- Upgrade impact. This patch adds no migrations or configuration changes beyond 0.63.1.
+
 ## 0.63.3
 
 - Fixes a telemetry archive error that prevented door and window events from syncing to TimescaleDB. The archive resumes retrying its queued records after the update.
