@@ -144,7 +144,7 @@ describe("DataExportPanel", () => {
       dataMode: "demo",
       measurementIds: ["temperature", "humidity"],
       resolution: "15m",
-      aggregation: "mean",
+      aggregation: "default",
       qualityFilter: { include: ["good", "estimated"] },
     });
     expect(firstInput.scope.entityIds).toEqual(state.sensors.filter((sensor) => sensor.houseId === house.id && sensor.enabled).map((sensor) => sensor.id));
@@ -155,8 +155,8 @@ describe("DataExportPanel", () => {
     expect(screen.getByRole("columnheader", { name: "UTC timestamp" })).not.toBeNull();
     expect(screen.getByRole("columnheader", { name: "Sensor name" })).not.toBeNull();
     expect(screen.getByRole("columnheader", { name: "Sensor ID" })).not.toBeNull();
-    expect(screen.getByRole("columnheader", { name: "Temperature °C" })).not.toBeNull();
-    expect(screen.getByRole("columnheader", { name: "Humidity %" })).not.toBeNull();
+    expect(screen.getByRole("columnheader", { name: /Temperature.*°C/u })).not.toBeNull();
+    expect(screen.getByRole("columnheader", { name: /Humidity.*%/u })).not.toBeNull();
     expect(screen.getByRole("button", { name: "Download CSV" })).toBeEnabled();
     expect(screen.getByRole("button", { name: "Download Excel (.xlsx)" })).toBeEnabled();
     const accessibility = await axe.run(preview, { rules: { "color-contrast": { enabled: false } } });
@@ -167,7 +167,7 @@ describe("DataExportPanel", () => {
     await user.clear(screen.getByRole("spinbutton", { name: /Minutes per bucket/ }));
     await user.type(screen.getByRole("spinbutton", { name: /Minutes per bucket/ }), "7");
     await user.click(screen.getByRole("button", { name: "Update preview" }));
-    await waitFor(() => expect(analyticsQuery.mock.calls.at(-1)?.[0]).toMatchObject({ resolution: "7m", aggregation: "mean" }));
+    await waitFor(() => expect(analyticsQuery.mock.calls.at(-1)?.[0]).toMatchObject({ resolution: "7m", aggregation: "default" }));
   });
 
   it("previews recent readings instead of leading empty buckets", async () => {
@@ -181,9 +181,9 @@ describe("DataExportPanel", () => {
     await user.click(screen.getByText("Export sensor data").closest("summary")!);
 
     const preview = await screen.findByRole("region", { name: "Sensor data export preview" });
-    expect(within(preview).getByText("20.0")).not.toBeNull();
+    expect(within(preview).getByText("20")).not.toBeNull();
     expect(within(preview).getByText("50")).not.toBeNull();
-    expect(screen.getByText("Showing recent rows with readings (1 of 13 total rows).")).not.toBeNull();
+    expect(screen.getByText("Showing recent rows with readings (1 of 1 total rows).")).not.toBeNull();
   });
 
   it("keeps archived sensors available for an explicit historical export", async () => {

@@ -1,17 +1,23 @@
 import type {
   AnalyticsQueryResponse,
+  AnalyticsSeries,
   HomeElectricityPricePoint,
+  PropertyElectricityPricePoint,
   MeasurementDefinition,
   Sensor,
   UnitSystem,
 } from "@climate-twin/contracts";
+import { analyticsExportBucketMs, ELECTRICITY_EXPORT_RATES, electricityExportRates } from "@climate-twin/contracts";
+import { bucketIntervalRates } from "@climate-twin/analytics-kernel";
 import { strToU8, zipSync } from "fflate";
 import { displayUnit, measurementLabel, toDisplayValue } from "./measurements";
 import { compareCodeUnits } from "./textOrder";
+import { csvDocument } from "./csv";
 
 export interface SensorExportLabels {
   localTime: string;
   utcTime: string;
+  endTime?: string;
   sensorName: string;
   sensorId: string;
 }
@@ -20,12 +26,13 @@ export interface SensorExportColumn {
   id: string;
   label: string;
   unit: string;
-  precision: number | null;
+  aggregation?: string;
 }
 
 export interface SensorExportRow {
   timestamp: string;
   localTimestamp: string;
+  endTimestamp?: string;
   sensorId: string;
   sensorName: string;
   values: Record<string, number | null>;
@@ -39,11 +46,6 @@ export interface SensorExportTable {
   range: AnalyticsQueryResponse["resolvedRange"];
   resolution: AnalyticsQueryResponse["resolution"];
   aggregation: string;
-}
-
-function rounded(value: number, precision: number): number {
-  const factor = 10 ** Math.min(6, Math.max(0, precision));
-  return Math.round((value + Number.EPSILON) * factor) / factor;
 }
 
 function localTimestampFormatter(timeZone: string): Intl.DateTimeFormat {
@@ -72,10 +74,18 @@ function localTimestamp(value: string, formatter: Intl.DateTimeFormat): string {
 interface PropertyPriceExport {
   id: string;
   label: string;
-  points: readonly HomeElectricityPricePoint[];
+  points: readonly (HomeElectricityPricePoint | PropertyElectricityPricePoint)[];
+  rateLabels: Record<typeof ELECTRICITY_EXPORT_RATES[number], string>;
 }
 
-export function buildSensorExportTable(input: {
+interface ExportMeasurementLabels {
+  energyUsed: string;
+  energyReading: string;
+  sensorPrice: string;
+  aggregations: Partial<Record<AnalyticsSeries["aggregation"], string>>;
+}
+
+interface ExportTableInput {
   result: Pick<AnalyticsQueryResponse, "series" | "resolvedRange" | "generatedAt" | "resolution">;
   propertyPrices?: PropertyPriceExport;
   sensors: readonly Sensor[];
@@ -83,96 +93,138 @@ export function buildSensorExportTable(input: {
   locale: string;
   units: UnitSystem;
   labels: SensorExportLabels;
-}): SensorExportTable {
-  const definitions = new Map(input.definitions.map((definition) => [definition.id, definition]));
-  const columns = input.definitions.map((definition) => ({
-    id: definition.id,
-    label: measurementLabel(definition, input.locale),
-    unit: displayUnit(definition, input.units),
-    precision: definition.id === "electricity_price" ? null : definition.precision,
-  }));
-  const sensors = new Map(input.sensors.map((sensor) => [sensor.id, sensor]));
-  const sensorOrder = new Map(input.sensors.map((sensor, index) => [sensor.id, index]));
-  const formatter = localTimestampFormatter(input.result.resolvedRange.timezone);
-  const rows = new Map<string, SensorExportRow>();
+  measurementLabels?: ExportMeasurementLabels;
+}
 
+function exportMeasurementLabel(definition: MeasurementDefinition, input: ExportTableInput, aggregation?: AnalyticsSeries["aggregation"]): string {
+  const labels = input.measurementLabels;
+  if (labels && definition.id === "energy") return aggregation === "delta" ? labels.energyUsed : labels.energyReading;
+  if (labels && definition.id === "electricity_price" && input.propertyPrices) return labels.sensorPrice;
+  return measurementLabel(definition, input.locale);
+}
+
+function exportMeasurementColumns(input: ExportTableInput, sensorPricePresent: boolean): SensorExportColumn[] {
+  const aggregations = new Map(input.result.series.map((series) => [series.measurementId, series.aggregation]));
+  const columns = input.definitions
+    .filter(({ id }) => id !== "electricity_price" || !input.propertyPrices || sensorPricePresent)
+    .map((definition): SensorExportColumn => {
+      const aggregation = aggregations.get(definition.id);
+      const aggregationLabel = aggregation && input.measurementLabels?.aggregations[aggregation];
+      return {
+        id: definition.id,
+        label: exportMeasurementLabel(definition, input, aggregation),
+        unit: displayUnit(definition, input.units),
+        ...(aggregationLabel ? { aggregation: aggregationLabel } : {}),
+      };
+    });
+  const price = input.propertyPrices;
+  if (price) columns.push(...ELECTRICITY_EXPORT_RATES.map((id) => ({ id, label: price.rateLabels[id], unit: "€/kWh" })));
+  return columns;
+}
+
+function exportRow(options: {
+  start: number;
+  end?: number;
+  source: { id: string; name: string };
+  formatter: Intl.DateTimeFormat;
+}): SensorExportRow {
+  const timestamp = new Date(options.start).toISOString();
+  return {
+    timestamp,
+    localTimestamp: localTimestamp(timestamp, options.formatter),
+    ...(options.end === undefined ? {} : { endTimestamp: new Date(options.end).toISOString() }),
+    sensorId: options.source.id,
+    sensorName: options.source.name,
+    values: {},
+  };
+}
+
+function measurementRows(input: ExportTableInput, formatter: Intl.DateTimeFormat): Map<number, Map<string, SensorExportRow>> {
+  const definitions = new Map(input.definitions.map((definition) => [definition.id, definition]));
+  const sensors = new Map(input.sensors.map((sensor) => [sensor.id, sensor]));
+  const bucketMs = analyticsExportBucketMs(input.result.resolution);
+  const { start, end } = input.result.resolvedRange;
+  const rows = new Map<number, Map<string, SensorExportRow>>();
   for (const series of input.result.series) {
     const sensor = sensors.get(series.entityId);
     const definition = definitions.get(series.measurementId);
     if (!sensor || !definition) continue;
     for (const point of series.points) {
-      const key = JSON.stringify([series.entityId, point.timestamp]);
-      let row = rows.get(key);
-      if (!row) {
-        row = {
-          timestamp: point.timestamp,
-          localTimestamp: localTimestamp(point.timestamp, formatter),
-          sensorId: sensor.id,
-          sensorName: sensor.name,
-          values: {},
-        };
-        rows.set(key, row);
-      }
-      row.values[series.measurementId] = point.value === null
-        ? null
-        : definition.id === "electricity_price"
-          ? point.value
-          : rounded(toDisplayValue(point.value, definition, input.units), definition.precision);
+      if (point.value === null || !Number.isFinite(point.value)) continue;
+      const timestamp = Date.parse(point.timestamp);
+      const period = rows.get(timestamp) ?? new Map<string, SensorExportRow>();
+      const row = period.get(sensor.id) ?? exportRow({
+        source: sensor,
+        formatter,
+        start: bucketMs ? Math.max(timestamp, Date.parse(start)) : timestamp,
+        ...(bucketMs ? { end: Math.min(timestamp + bucketMs, Date.parse(end)) } : {}),
+      });
+      row.values[definition.id] = toDisplayValue(point.value, definition, input.units);
+      period.set(sensor.id, row);
+      rows.set(timestamp, period);
     }
   }
+  return rows;
+}
 
+function appendPropertyPrices(options: {
+  price: PropertyPriceExport;
+  rows: Map<number, Map<string, SensorExportRow>>;
+  result: ExportTableInput["result"];
+  formatter: Intl.DateTimeFormat;
+}): void {
+  const { price, rows, result, formatter } = options;
+  const start = Date.parse(result.resolvedRange.start);
+  const end = Date.parse(result.resolvedRange.end);
+  const bucketMs = analyticsExportBucketMs(result.resolution);
+  const intervals = price.points.map((point) => ({
+    start: Date.parse(point.startAt),
+    end: Date.parse(point.endAt),
+    rates: electricityExportRates(point),
+  })).filter((window) => window.start < end && window.end > start && window.end > window.start);
+  const windows = bucketMs
+    ? bucketIntervalRates(intervals, { start, end, bucketMs })
+    : new Map(intervals.map((interval) => [interval.start, interval]));
+  for (const [timestamp, window] of windows) {
+    if (window.rates.effective_price == null) continue;
+    const period = rows.get(timestamp) ?? new Map<string, SensorExportRow>();
+    if (!bucketMs || period.size === 0) {
+      const row = exportRow({ start: window.start, end: window.end, source: { id: price.id, name: price.label }, formatter });
+      period.set(price.id, row);
+      Object.assign(row.values, window.rates);
+    } else {
+      for (const row of period.values()) Object.assign(row.values, window.rates);
+    }
+    rows.set(timestamp, period);
+  }
+}
+
+export function buildSensorExportTable(input: ExportTableInput): SensorExportTable {
+  const formatter = localTimestampFormatter(input.result.resolvedRange.timezone);
+  const byPeriod = measurementRows(input, formatter);
+  if (input.propertyPrices) appendPropertyPrices({ price: input.propertyPrices, rows: byPeriod, result: input.result, formatter });
+  const rows = [...byPeriod].sort(([left], [right]) => left - right).flatMap(([, period]) => [...period.values()]);
   return {
     labels: input.labels,
-    columns,
-    rows: [...rows.values(), ...propertyPriceRows(input.propertyPrices, input.result.resolvedRange, formatter)].sort((left, right) => (
-      Date.parse(left.timestamp) - Date.parse(right.timestamp)
-      || (sensorOrder.get(left.sensorId) ?? 0) - (sensorOrder.get(right.sensorId) ?? 0)
-      || left.sensorName.localeCompare(right.sensorName)
-    )),
+    columns: exportMeasurementColumns(input, rows.some((row) => row.values.electricity_price != null)),
+    rows,
     generatedAt: input.result.generatedAt,
     range: input.result.resolvedRange,
     resolution: input.result.resolution,
-    aggregation: input.result.series[0]?.aggregation ?? "raw",
+    aggregation: [...new Set(input.result.series.map(({ aggregation }) => aggregation))].join("-") || "prices",
   };
 }
 
-function propertyPriceRows(
-  source: PropertyPriceExport | undefined,
-  range: SensorExportTable["range"],
-  formatter: Intl.DateTimeFormat,
-): SensorExportRow[] {
-  if (!source) return [];
-  return source.points.flatMap((point) => {
-    const start = Date.parse(point.startAt);
-    const end = Date.parse(point.endAt);
-    if (!Number.isFinite(start) || !Number.isFinite(end) || start >= Date.parse(range.end) || end <= Date.parse(range.start)) return [];
-    const timestamp = new Date(Math.max(start, Date.parse(range.start))).toISOString();
-    return [{
-      timestamp,
-      localTimestamp: localTimestamp(timestamp, formatter),
-      sensorId: source.id,
-      sensorName: source.label,
-      values: { electricity_price: point.effectivePriceEurPerKwh },
-    }];
-  });
-}
-
-function safeCsvCell(value: string | number | null): string {
-  if (value === null) return "";
-  if (typeof value === "number") return String(value);
-  const text = value;
-  const formulaSafe = /^[=+\-@]/u.test(text) ? `'${text}` : text;
-  return /[",\r\n]/u.test(formulaSafe) ? `"${formulaSafe.replaceAll('"', '""')}"` : formulaSafe;
-}
-
 function columnHeading(column: SensorExportColumn): string {
-  return column.unit ? `${column.label} (${column.unit})` : column.label;
+  const label = column.aggregation ? `${column.label} · ${column.aggregation}` : column.label;
+  return column.unit ? `${label} (${column.unit})` : label;
 }
 
 export function sensorExportCsv(table: SensorExportTable): string {
   const rows: Array<Array<string | number | null>> = [[
     table.labels.localTime,
     table.labels.utcTime,
+    ...(table.labels.endTime ? [table.labels.endTime] : []),
     table.labels.sensorName,
     table.labels.sensorId,
     ...table.columns.map(columnHeading),
@@ -181,12 +233,13 @@ export function sensorExportCsv(table: SensorExportTable): string {
     rows.push([
       row.localTimestamp,
       row.timestamp,
+      ...(table.labels.endTime ? [row.endTimestamp ?? null] : []),
       row.sensorName,
       row.sensorId,
       ...table.columns.map((column) => row.values[column.id] ?? null),
     ]);
   }
-  return `${rows.map((row) => row.map(safeCsvCell).join(",")).join("\r\n")}\r\n`;
+  return csvDocument(rows);
 }
 
 function cleanXml(value: string): string {
@@ -214,16 +267,15 @@ function inlineCell(reference: string, value: string, style = 0): string {
   return `<c r="${reference}" t="inlineStr"${style ? ` s="${style}"` : ""}><is><t xml:space="preserve">${cleanXml(value)}</t></is></c>`;
 }
 
-function numericCell(reference: string, value: number | null, precision: number | null): string {
-  if (value === null) return `<c r="${reference}"/>`;
-  const style = precision === null ? 0 : precision <= 0 ? 2 : precision === 1 ? 3 : precision === 2 ? 4 : 5;
-  return `<c r="${reference}" s="${style}"><v>${Number.isFinite(value) ? value : 0}</v></c>`;
+function numericCell(reference: string, value: number | null): string {
+  return value !== null && Number.isFinite(value) ? `<c r="${reference}"><v>${value}</v></c>` : `<c r="${reference}"/>`;
 }
 
 function worksheetXml(table: SensorExportTable): string {
   const headers = [
     table.labels.localTime,
     table.labels.utcTime,
+    ...(table.labels.endTime ? [table.labels.endTime] : []),
     table.labels.sensorName,
     table.labels.sensorId,
     ...table.columns.map(columnHeading),
@@ -237,15 +289,18 @@ function worksheetXml(table: SensorExportTable): string {
   const header = headers.map((value, index) => inlineCell(`${excelColumn(index)}1`, value, 1)).join("");
   const rows = table.rows.map((row, rowIndex) => {
     const number = rowIndex + 2;
+    const identifiers = [
+      row.localTimestamp,
+      row.timestamp,
+      ...(table.labels.endTime ? [row.endTimestamp ?? ""] : []),
+      row.sensorName,
+      row.sensorId,
+    ];
     const cells = [
-      inlineCell(`A${number}`, row.localTimestamp),
-      inlineCell(`B${number}`, row.timestamp),
-      inlineCell(`C${number}`, row.sensorName),
-      inlineCell(`D${number}`, row.sensorId),
-      ...table.columns.map((column, columnIndex) => numericCell(
-        `${excelColumn(columnIndex + 4)}${number}`,
+      ...identifiers.map((value, index) => inlineCell(`${excelColumn(index)}${number}`, value)),
+      ...table.columns.map((column, index) => numericCell(
+        `${excelColumn(index + identifiers.length)}${number}`,
         row.values[column.id] ?? null,
-        column.precision,
       )),
     ];
     return `<row r="${number}">${cells.join("")}</row>`;

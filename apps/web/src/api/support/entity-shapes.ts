@@ -1,16 +1,30 @@
 import { isAnalyticsDistribution, expectShape } from "@climate-twin/contracts";
 import type { SpatialContextEvent, SpatialGroundTruth, SpatialSensorBinding, SpatialSensorCalibration } from "../../spatial/layers";
 import type { LocationSuggestion, MeasurementHistoryPage, OutdoorTemperatureHistoryPage, SensorMeasurementPage, StugubyDetailResponse, StugubyInvitationCreated, StugubyListResponse, StugubyLocalMember, StugubyLocalPublicationCatalog, StugubyRemoteTelemetrySample, TpLinkHistoryExportJob, TpLinkHistoryExportJobsResponse } from "./response-types";
-import type { ActionPlaybook, ActionRun, AlertEvent, AlertRule, AnalyticsCoverageResponse, AnalyticsQueryResponse, AppSession, AppleNotesGrantCreated, AppleNotesGrantSummary, AreaEquipment, AssistantAuthorizationPreview, AssistantAuthorizationRedirect, AssistantConnection, BackupOperationStatus, BugReportReceipt, BugReportRelaySettings, CalendarComparisonResponse, CloudflareSetupStartResult, CloudflareSetupStatusResponse, ConnectedDeviceState, CoordinateDefaults, DailyAnalyticsFindingsResponse, DataExportPreview, EnergyOptimizationReport, EquipmentAttachment, EquipmentLink, EquipmentTrackingBinding, ExportDestinationStatus, Floor, GreeDiscoveredDevice, HeatPumpState, HomeElectricityPricePoint, HomeEnergyCost, HomeEnergySummary, HomeMonitoringCollectionResponse, HomeMonitoringDetailResponse, HomePerformanceResponse, HostSystemHealth, House, HouseWeather, IntegrationDiscoveryJob, IntegrationStatus, IntegrationTestResult, LocalMcpRuntimeStartResult, LocalMcpRuntimeStatus, MaintenanceTask, MaintenanceTaskRevision, ManualObservation, MeasurementDefinition, MeasurementForecastPoint, MeasurementSample, MockScenario, MoistureResponseResult, Nexus433Binding, Nexus433Candidate, Nexus433Status, ObservationRevision, OpeningActivityResponse, OpeningStateObservation, OpeningStateSnapshot, OutdoorTemperatureSample, Property, PropertyArea, PropertyElectricityConfig, PropertyElectricityPricePoint, PropertyInventorySnapshot, PropertyNote, ScheduledDataExport, Sensor, SensorDataGap, SensorLabelDescriptor, SensorSnapshot, SetupDoctorReport, StaticParameter, StugubyPropertyAdoption, SystemStorageStatus, SystemUpdateStatus, TelegramDiscoveryResult, TenantInvitationCreated, TenantMemberSummary, TenantMembersResponse, ThermalIsolationResult, ThermalSimulationResult, TpLinkDiscoveredDevice, TrackedEquipmentState, TrackingCapabilities, TrackingEndpoint, TrackingMapSnapshot, TrackingProfileManifest, TuyaDiscoveredDevice } from "@climate-twin/contracts";
+import type { ActionPlaybook, ActionRun, AlertEvent, AlertRule, AnalyticsCoverageResponse, AnalyticsQueryResponse, AppSession, AppleNotesGrantCreated, AppleNotesGrantSummary, AreaEquipment, AssistantAuthorizationPreview, AssistantAuthorizationRedirect, AssistantConnection, BackupOperationStatus, BugReportReceipt, BugReportRelaySettings, CalendarComparisonResponse, CloudflareSetupStartResult, CloudflareSetupStatusResponse, ConnectedDeviceState, CoordinateDefaults, DailyAnalyticsFindingsResponse, DataExportPreview, EnergyOptimizationReport, EquipmentAttachment, EquipmentLink, EquipmentTrackingBinding, ExportDestinationStatus, Floor, GreeDiscoveredDevice, HeatPumpState, HomeElectricityPricePoint, HomeEnergyCost, HomeEnergySummary, HomeMonitoringCollectionResponse, HomeMonitoringDetailResponse, HomePerformanceResponse, HostSystemHealth, House, HouseWeather, IntegrationDiscoveryJob, IntegrationStatus, IntegrationTestResult, LocalMcpRuntimeStartResult, LocalMcpRuntimeStatus, MaintenanceTask, MaintenanceTaskRevision, ManualObservation, MeasurementDefinition, MeasurementForecastPoint, MeasurementSample, MockScenario, MoistureResponseResult, Nexus433Binding, Nexus433Candidate, Nexus433Status, ObservationRevision, OpeningActivityResponse, OpeningStateObservation, OpeningStateSnapshot, OutdoorTemperatureSample, Property, PropertyArea, PropertyElectricityConfig, PropertyInventorySnapshot, PropertyNote, ScheduledDataExport, Sensor, SensorDataGap, SensorLabelDescriptor, SensorSnapshot, SetupDoctorReport, StaticParameter, StugubyPropertyAdoption, SystemStorageStatus, SystemUpdateStatus, TelegramDiscoveryResult, TenantInvitationCreated, TenantMemberSummary, TenantMembersResponse, ThermalIsolationResult, ThermalSimulationResult, TpLinkDiscoveredDevice, TrackedEquipmentState, TrackingCapabilities, TrackingEndpoint, TrackingMapSnapshot, TrackingProfileManifest, TuyaDiscoveredDevice } from "@climate-twin/contracts";
 import type { StugubyMember, StugubyShareGrant, StugubySharedProperty, StugubySummary } from "@climate-twin/stuguby-protocol";
-import { entity } from "./response-shapes";
+import { entity, fields, nullable, number, optional, string } from "./response-shapes";
 
 // One descriptor per response entity: its required identifiers and the arrays and objects its
 // consumers walk, with their JSON kinds. Plain scalars are left to the type: a missing one renders
 // blank, while a missing list or object would fail deep inside a component.
 export const integrationStatusShape = entity<IntegrationStatus>("IntegrationStatus", { homeAssistant: "object", tpLink: "object", webhook: "object", mock: "object", weather: "object" });
 export const systemUpdateStatusShape = entity<SystemUpdateStatus>("SystemUpdateStatus", { latestRelease: "object|null", releases: "array", settings: "object", capability: "object", operation: "object|null", application: "object", host: "object", workflow: "object|null" });
-export const propertyElectricityPricePointShape = entity<PropertyElectricityPricePoint>("PropertyElectricityPricePoint", { propertyId: "string" });
+export const propertyElectricityPricePointShape = fields({
+  propertyId: string,
+  startAt: string,
+  endAt: string,
+  rawPriceCentsPerKwh: number,
+  spotMarginCentsPerKwh: optional(nullable(number)),
+  effectivePriceCentsPerKwh: number,
+  effectivePriceEurPerKwh: number,
+  components: optional(fields({
+    energyCentsPerKwh: nullable(number),
+    networkCentsPerKwh: nullable(number),
+    taxCentsPerKwh: nullable(number),
+  })),
+  fetchedAt: string,
+});
 export const houseShape = entity<House>("House", { id: "string", propertyId: "string", floors: "array" });
 export const openingStateObservationShape = entity<OpeningStateObservation>("OpeningStateObservation", { id: "string", houseId: "string", floorId: "string", elementId: "string" });
 export const sensorShape = entity<Sensor>("Sensor", { id: "string", houseId: "string", floorId: "string", tags: "array" });

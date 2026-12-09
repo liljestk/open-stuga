@@ -65,6 +65,8 @@ export interface PropertyElectricityPricePoint {
   startAt: string;
   endAt: string;
   rawPriceCentsPerKwh: number;
+  /** Applied tariff margin for a spot contract, null for a fixed or unspecified tariff. */
+  spotMarginCentsPerKwh?: number | null;
   effectivePriceCentsPerKwh: number;
   effectivePriceEurPerKwh: number;
   components?: ElectricityPriceComponents;

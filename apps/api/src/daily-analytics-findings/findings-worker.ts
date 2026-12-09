@@ -1,3 +1,4 @@
+import { analyticsDefinitionSemantics } from "@climate-twin/contracts";
 import type {
   AnalyticsQueryRequest,
   DailyAnalyticsFindingsSnapshot,
@@ -9,7 +10,6 @@ import type {
 } from "@climate-twin/contracts";
 import {
   AnalyticsQueryError,
-  analyticsDefinitionSemantics,
   buildAnalyticsResponse,
 } from "../analytics/query/analytics-query.js";
 import { executeAnalyticsQuery } from "../analytics/query/execute.js";

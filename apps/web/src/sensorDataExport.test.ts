@@ -85,7 +85,7 @@ describe("sensor data export", () => {
     expect(exportTable.rows[0]).toMatchObject({
       localTimestamp: "2026-07-01 15:00:00 GMT+03:00",
       sensorName: "=SUM(1,2)",
-      values: { temperature: 20.3, humidity: 52 },
+      values: { temperature: 20.25, humidity: 52 },
     });
     expect(exportTable.columns.map((column) => column.label)).toEqual(["Temperature", "Humidity"]);
   });
@@ -104,12 +104,12 @@ describe("sensor data export", () => {
     expect(sheet).toContain("<autoFilter");
     expect(sheet).toContain("=SUM(1,2)");
     expect(sheet).not.toContain("<f>");
-    expect(sheet).toContain("<v>20.3</v>");
+    expect(sheet).toContain("<v>20.25</v>");
     await expect(readXlsxFile(Buffer.from(sensorExportXlsx(exportTable, "Sensor data")))).resolves.toEqual([{
       sheet: "Sensor data",
       data: [
         ["Home time", "UTC timestamp", "Sensor name", "Sensor ID", "Temperature (°C)", "Humidity (%)"],
-        ["2026-07-01 15:00:00 GMT+03:00", "2026-07-01T12:00:00.000Z", "=SUM(1,2)", "sensor-1", 20.3, 52],
+        ["2026-07-01 15:00:00 GMT+03:00", "2026-07-01T12:00:00.000Z", "=SUM(1,2)", "sensor-1", 20.25, 52],
       ],
     }]);
   });
@@ -125,10 +125,11 @@ describe("sensor data export", () => {
       definitions: [definition],
       locale: "en",
       units: "metric",
-      labels: table().labels,
+      labels: { ...table().labels, endTime: "UTC interval end" },
       propertyPrices: {
         id: "property-1",
         label: "Property electricity price",
+        rateLabels: { spot_price: "Spot price", spot_margin: "Retailer margin", effective_price: "Effective price" },
         points: [
           { startAt, endAt, effectivePriceCentsPerKwh: -0.024, effectivePriceEurPerKwh: -0.00024, fetchedAt: startAt },
           { startAt: result.resolvedRange.end, endAt: "2026-07-01T12:30:00.000Z", effectivePriceCentsPerKwh: 9, effectivePriceEurPerKwh: 0.09, fetchedAt: startAt },
@@ -138,12 +139,68 @@ describe("sensor data export", () => {
 
     expect(exportTable.rows).toHaveLength(1);
     expect(exportTable.rows[0]).toMatchObject({
-      timestamp: result.resolvedRange.start,
-      values: { electricity_price: -0.00024 },
+      timestamp: startAt,
+      endTimestamp: endAt,
+      values: { spot_price: null, spot_margin: null, effective_price: -0.00024 },
     });
-    expect(sensorExportCsv(exportTable)).toContain(",Property electricity price,property-1,-0.00024\r\n");
+    expect(sensorExportCsv(exportTable)).toContain(",Property electricity price,property-1,,,-0.00024\r\n");
     const [sheet] = await readXlsxFile(Buffer.from(sensorExportXlsx(exportTable, "Prices")));
     expect(sheet?.data[1]?.at(-1)).toBe(-0.00024);
+  });
+
+  it("joins usage, time-weighted spot price, and margin in the selected buckets", () => {
+    const state = createDemoState();
+    const result = response();
+    const reading = result.series[0]!.points[0]!;
+    const start = "2026-07-01T12:05:00.000Z";
+    const end = "2026-07-01T14:00:00.000Z";
+    const price = (startAt: string, endAt: string, raw: number, margin: number) => ({
+      propertyId: "property-1", startAt, endAt, rawPriceCentsPerKwh: raw,
+      spotMarginCentsPerKwh: margin, effectivePriceCentsPerKwh: raw + margin,
+      effectivePriceEurPerKwh: (raw + margin) / 100, fetchedAt: startAt,
+    });
+    const exportTable = buildSensorExportTable({
+      result: {
+        ...result,
+        resolvedRange: { ...result.resolvedRange, start, end },
+        resolution: "1h",
+        series: [
+          { ...result.series[0]!, measurementId: "energy", aggregation: "delta", points: [
+            { ...reading, value: 0.32 },
+            { ...reading, timestamp: "2026-07-01T13:00:00.000Z", value: 0 },
+          ] },
+          { ...result.series[1]!, points: [
+            { ...reading, value: 52.125 },
+            { ...reading, timestamp: "2026-07-01T14:00:00.000Z", value: null },
+          ] },
+        ],
+      },
+      sensors: [{ ...state.sensors[0]!, id: "sensor-1" }],
+      definitions: state.measurementDefinitions.filter(({ id }) => id === "energy" || id === "humidity"),
+      locale: "en",
+      units: "metric",
+      labels: { ...table().labels, endTime: "UTC interval end" },
+      measurementLabels: { energyUsed: "Electricity used", energyReading: "Energy meter reading", sensorPrice: "Sensor price", aggregations: {} },
+      propertyPrices: {
+        id: "property-1", label: "Property price",
+        rateLabels: { spot_price: "Spot price", spot_margin: "Retailer margin", effective_price: "Effective price" },
+        points: [
+          price("2026-07-01T12:00:00.000Z", "2026-07-01T12:15:00.000Z", -5, 0),
+          price("2026-07-01T12:15:00.000Z", "2026-07-01T13:00:00.000Z", 5, 1),
+          price("2026-07-01T13:00:00.000Z", "2026-07-01T13:15:00.000Z", 0, 0),
+        ],
+      },
+    });
+    expect(exportTable.rows).toHaveLength(2);
+    expect(exportTable.rows[0]).toMatchObject({
+      timestamp: start, endTimestamp: "2026-07-01T13:00:00.000Z",
+      values: { humidity: 52.125, energy: 0.32 },
+    });
+    expect(exportTable.rows[0]?.values.spot_price).toBeCloseTo((-0.05 * 10 + 0.05 * 45) / 55, 10);
+    expect(exportTable.rows[0]?.values.spot_margin).toBeCloseTo(0.01 * 45 / 55, 10);
+    expect(exportTable.rows[0]?.values.effective_price).toBeCloseTo((-0.05 * 10 + 0.06 * 45) / 55, 10);
+    expect(exportTable.rows[1]?.values).toEqual({ energy: 0 });
+    expect(sensorExportCsv(exportTable)).toContain("Electricity used (kWh)");
   });
 
   it("merges safe query batches without losing series or warnings", () => {

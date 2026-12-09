@@ -1,7 +1,7 @@
 {
   "rule": "sonarjs/cognitive-complexity (S3776)",
   "threshold": 15,
-  "functions": 285,
+  "functions": 284,
   "files": {
     "apps/api/src/analytics/calendar-comparison/model.ts": [34, 22, 19],
     "apps/api/src/analytics/forecast/backtest.ts": [21],
@@ -120,7 +120,7 @@
     "apps/web/src/components/BuildingScene/part-03.tsx": [95],
     "apps/web/src/components/BuildingScene/render.tsx": [28, 23],
     "apps/web/src/components/ConnectedDeviceMarkers.tsx": [38, 16, 16],
-    "apps/web/src/components/DataExportPanel.tsx": [22],
+    "apps/web/src/components/DataExportPanel.tsx": [20],
     "apps/web/src/components/FloorPlan/part-03.tsx": [27, 25],
     "apps/web/src/components/FloorPlan/part-04.tsx": [28],
     "apps/web/src/components/FloorPlan/part-05.tsx": [78],
@@ -182,7 +182,7 @@
     "apps/web/src/pages/SystemUpdatesPage.tsx": [33, 18],
     "apps/web/src/pages/TelegramSetupPanel.tsx": [48],
     "apps/web/src/pages/TwinDashboard/HeatPumpInspector.tsx": [43],
-    "apps/web/src/pages/TwinDashboard/HomePulsePanel.tsx": [38, 18],
+    "apps/web/src/pages/TwinDashboard/HomePulsePanel.tsx": [38],
     "apps/web/src/pages/TwinDashboard/ReplayControls.tsx": [20],
     "apps/web/src/pages/TwinDashboard/queryState.ts": [19],
     "apps/web/src/pages/TwinDashboard/render.tsx": [212],

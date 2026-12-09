@@ -92,8 +92,8 @@ describe("scheduled data exports", () => {
       retentionCount: 12,
     });
     const csv = readFileSync(join(operationsDirectory, request.payloadName as string), "utf8");
-    expect(csv).toContain("Home time,UTC timestamp,Sensor name,Sensor ID,Temperature (°C)");
-    expect(csv).toContain("21.3");
+    expect(csv).toContain("Home time,UTC timestamp,UTC interval end,Sensor name,Sensor ID,Temperature · mean (°C)");
+    expect(csv).toContain("21.25");
     expect(audit).toHaveBeenCalledWith("scheduled-data-export.staged", expect.objectContaining({ id: schedule.id }));
 
     writeFileSync(join(operationsDirectory, `data-export-${request.runId}.receipt.json`), JSON.stringify({
@@ -129,7 +129,7 @@ describe("scheduled data exports", () => {
     expect(schedule).toMatchObject({ ownerEmail: "owner@example.test", destination: "dropbox" });
     expect(file.folder).toEqual(["data-exports", schedule.id]);
     expect(file.name).toMatch(/^stugu-.+-1h-mean-[0-9a-f]{8}\.csv$/u);
-    expect(file.content).toContain("Home time,UTC timestamp,Sensor name,Sensor ID,Temperature (°C)");
+    expect(file.content).toContain("Home time,UTC timestamp,UTC interval end,Sensor name,Sensor ID,Temperature · mean (°C)");
     expect(file.retentionCount).toBe(12);
     expect(completed).toMatchObject({ lastRunStatus: "complete", lastOutputName: file.name, lastRunError: null });
     expect(readdirSync(operationsDirectory)).toEqual([]);
@@ -160,7 +160,7 @@ describe("scheduled data exports", () => {
     expect(deliver).toHaveBeenCalledExactlyOnceWith("owner-1", expect.objectContaining({
       folder: ["demo-data-exports", schedule.id],
       name: expect.stringMatching(/^stugu-demo-/u),
-      content: expect.stringContaining("21.3"),
+      content: expect.stringContaining("21.25"),
     }));
   });
 
@@ -207,7 +207,7 @@ describe("scheduled data exports", () => {
       expect(call[1].folder).toEqual(["data-exports", schedule.id]);
       csv = call[1].content;
     }
-    expect(csv).toContain("21.3");
+    expect(csv).toContain("21.25");
     expect(csv).not.toContain("36.5");
   });
 

@@ -72,6 +72,7 @@ export function tariffVersionOn(
 }
 
 export interface EffectivePrice {
+  spotMarginCentsPerKwh: number | null;
   /** Energy component; null when the version has no energy price. */
   energyCentsPerKwh: number | null;
   networkCentsPerKwh: number | null;
@@ -95,6 +96,7 @@ export function effectivePriceAt(
   const networkCents = version?.network ? scheduleRateCents(version.network, local) : null;
   const taxCents = version?.electricityTaxCentsPerKwh ?? null;
   return {
+    spotMarginCentsPerKwh: energy?.kind === "spot" ? energy.marginCentsPerKwh : null,
     energyCentsPerKwh: energyCents,
     networkCentsPerKwh: networkCents,
     taxCentsPerKwh: taxCents,
@@ -108,10 +110,11 @@ export function withTariffPrice<T extends {
   rawPriceCentsPerKwh: number;
   effectivePriceCentsPerKwh: number;
   effectivePriceEurPerKwh: number;
-}>(point: T, versions: readonly ElectricityTariffVersion[], timeZone: string): T & { components: ElectricityPriceComponents } {
+}>(point: T, versions: readonly ElectricityTariffVersion[], timeZone: string): T & { components: ElectricityPriceComponents; spotMarginCentsPerKwh: number | null } {
   const price = effectivePriceAt(point.rawPriceCentsPerKwh, { timestamp: Date.parse(point.startAt), versions, timeZone });
   return {
     ...point,
+    spotMarginCentsPerKwh: price.spotMarginCentsPerKwh,
     effectivePriceCentsPerKwh: price.totalCentsPerKwh,
     effectivePriceEurPerKwh: price.totalCentsPerKwh / 100,
     components: {

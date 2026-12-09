@@ -1,6 +1,6 @@
 import { withResponseSignal } from "./response-signal.js";
 import { DEFAULT_ELECTRICITY_PRICE_ENDPOINT, roleCanAccessNonGuestConfiguration } from "@climate-twin/contracts";
-import type { HomeElectricityPricePoint, PropertyElectricityConfigInput } from "@climate-twin/contracts";
+import type { HomeElectricityPricePoint, PropertyElectricityConfigInput, PropertyElectricityPricePoint } from "@climate-twin/contracts";
 import {
   ElectricityEndpointPolicyError,
   publicElectricityConfiguration,
@@ -34,6 +34,10 @@ export type ElectricityRouteContext = Pick<
 const MAX_ENERGY_RANGE_MS = 366 * 86_400_000;
 const DEFAULT_ENERGY_RANGE_MS = 30 * 86_400_000;
 
+function withoutSpotMargin({ spotMarginCentsPerKwh: _margin, ...point }: PropertyElectricityPricePoint): PropertyElectricityPricePoint {
+  return point;
+}
+
 /** Property price configuration and history, plus per-home energy cost and summaries. */
 export function registerElectricityRoutes(context: ElectricityRouteContext): () => void {
   const energySummaryCache = context.energySummaries;
@@ -63,16 +67,15 @@ export function registerElectricityRoutes(context: ElectricityRouteContext): () 
     if (!config) throw new HttpError(404, "NOT_FOUND", "Property electricity configuration not found");
     const from = dateValue(request.query.from, new Date(Date.now() - 24 * 60 * 60_000), "from");
     const to = dateValue(request.query.to, new Date(Date.now() + 48 * 60 * 60_000), "to");
-    const history = await context.telemetryReader.electricityPriceHistory({
-      propertyId,
-      from,
-      to,
-      limit: 100_000,
-    });
+    const restricted = !roleCanAccessNonGuestConfiguration(requestPrincipal(response).role);
+    const history = await withResponseSignal(response, (signal) => context.telemetryReader.electricityPriceHistory({
+      propertyId, from, to, limit: 100_000, signal,
+    }));
+    const current = context.database.getCurrentPropertyElectricityPrice(propertyId);
     response.json({
-      config: publicElectricityConfiguration(config, !roleCanAccessNonGuestConfiguration(requestPrincipal(response).role)),
-      current: context.database.getCurrentPropertyElectricityPrice(propertyId),
-      prices: history.records,
+      config: publicElectricityConfiguration(config, restricted),
+      current: current && restricted ? withoutSpotMargin(current) : current,
+      prices: restricted ? history.records.map(withoutSpotMargin) : history.records,
     });
   });
   context.app.put(`${context.prefix}/properties/:id/electricity/config`, (request, response) => {

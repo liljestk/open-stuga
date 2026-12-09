@@ -18,7 +18,8 @@ export const CSV_MEDIA_TYPE = "text/csv;charset=utf-8";
  * through this function rather than quoting values themselves.
  */
 export function csvCell(value: CsvValue): string {
-  const text = value === null || value === undefined ? "" : String(value);
+  if (typeof value === "number") return String(value);
+  const text = value ?? "";
   const formulaSafe = /^[=+\-@]/u.test(text) ? `'${text}` : text;
   return /[",\r\n]/u.test(formulaSafe) ? `"${formulaSafe.replaceAll('"', '""')}"` : formulaSafe;
 }
