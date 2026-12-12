@@ -92,6 +92,25 @@ describe("MoistureResponsePanel", () => {
     expect(screen.queryByRole("button", { name: "Refresh" })).toBeNull();
   });
 
+  it("shows the available evidence when no moisture response can be fitted", () => {
+    const limited = responseResult();
+    limited.entries[0]!.metrics.responseTimeHours = null;
+    const sensor = limited.entries.find((item) => item.scope.type === "sensor")!;
+    sensor.metrics.responseTimeHours = null;
+    sensor.quality.durationHours = 12.5;
+    mocks.result = limited;
+
+    render(<I18nProvider><MoistureResponsePanel house={createDemoState().houses[0]!} /></I18nProvider>);
+
+    expect(screen.getByRole("status")).toHaveTextContent("No moisture comparison is available yet");
+    expect(screen.getByRole("status")).toHaveTextContent("12.5 h of paired indoor and outdoor readings");
+    expect(screen.queryByText("Whole-Home moisture response time")).toBeNull();
+    expect(screen.queryByRole("table", { name: "Moisture response comparison by floor and room" })).toBeNull();
+
+    fireEvent.click(screen.getByText("Show sensor-level evidence (1)"));
+    expect(screen.getByText("12.5 h of usable paired readings")).toBeInTheDocument();
+  });
+
   it("shows response, coupling, floor and room comparisons, and sensor evidence", async () => {
     const house = createDemoState().houses[0]!;
     render(<I18nProvider><MoistureResponsePanel house={house} /></I18nProvider>);

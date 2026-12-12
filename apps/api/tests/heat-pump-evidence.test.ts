@@ -93,7 +93,9 @@ describe("heat-pump evidence runs", () => {
         const running = minute >= 60 && minute < 90;
         insert.run("heat-pump-1", observedAt, observedAt, JSON.stringify({ available: true, power: running ? 1 : 0, compressorFrequencyHz: running ? 40 : 0 }));
       }
-      const window = loadHeatPumpExclusionWindow(database, "house-main", FROM, TO, ["heat-pump-1"]);
+      const window = loadHeatPumpExclusionWindow(database, {
+        houseId: "house-main", from: FROM, to: TO, configuredConnectionIds: ["heat-pump-1"],
+      });
       expect(window.summary.truncated).toBe(false);
       expect(window.summary.confirmedActiveHours).toBe(0.5);
       expect(window.passiveIntervals).toEqual([
@@ -133,15 +135,11 @@ describe("heat-pump passive analytics evidence", () => {
       JSON.stringify({ available: false, power: false, compressorFrequencyHz: null }),
     );
 
-    expect(loadHeatPumpExclusionWindow(database, "home-a", FROM, TO, []).summary)
+    const scope = { houseId: "home-a", from: FROM, to: TO };
+    expect(loadHeatPumpExclusionWindow(database, { ...scope, configuredConnectionIds: [] }).summary)
       .toMatchObject({ evidenceState: "not-present", heatPumpCount: 0 });
-    expect(loadHeatPumpExclusionWindow(
-      database,
-      "home-a",
-      FROM,
-      TO,
-      ["heat-pump-1"],
-    ).summary).toMatchObject({ evidenceState: "insufficient", heatPumpCount: 1 });
+    expect(loadHeatPumpExclusionWindow(database, { ...scope, configuredConnectionIds: ["heat-pump-1"] }).summary)
+      .toMatchObject({ evidenceState: "insufficient", heatPumpCount: 1 });
     database.close();
   });
 
@@ -159,7 +157,9 @@ describe("heat-pump passive analytics evidence", () => {
       insert.run("heat-pump-1", "home-a", observedAt, observedAt, JSON.stringify(state));
     }
 
-    const window = loadHeatPumpExclusionWindow(database, "home-a", FROM, TO, []);
+    const window = loadHeatPumpExclusionWindow(database, {
+      houseId: "home-a", from: FROM, to: TO, configuredConnectionIds: [],
+    });
     expect(window.summary).toMatchObject({
       evidenceState: "partial",
       heatPumpCount: 1,
@@ -334,13 +334,14 @@ describe("heat-pump passive analytics evidence", () => {
     expect(isPassiveHeatPumpTime(build(125), "2026-08-01T02:02:00.000Z")).toBe(false);
   });
 
-  it("fails the entire window closed when retained state history was truncated", () => {
+  it.each(["window", "model"] as const)("fails %s coverage closed when state history was truncated", (coverage) => {
     const window = buildHeatPumpExclusionWindow({
       from: FROM,
       to: TO,
       connectionIds: ["heat-pump-1"],
       points: minutePoints(() => "off"),
       truncated: true,
+      coverage,
     });
 
     expect(window.passiveIntervals).toEqual([]);

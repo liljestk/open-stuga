@@ -115,6 +115,12 @@ The Data & analytics panel shows a saved result instead.
 for the new result every 5 seconds for up to two minutes.
 `/api/v2/analytics/moisture-response` works the same way.
 
+When a Home has a monitored heat pump, both comparisons use periods when its
+reports verify that it was off. The fit requires about 24 hours of paired
+indoor and outdoor readings in stretches of at least two hours. Active and
+unknown periods, with the surrounding settling time, are excluded even when
+they make up most of the selected window.
+
 Each enabled temperature sensor is calibrated independently against the same
 outdoor boundary. A usable fitted time constant `tau` is converted into a
 0–100 **24-hour thermal-retention score**:

@@ -38,6 +38,27 @@ describe("thermal simulation API client", () => {
     expect(url).toBe("/api/v1/houses/house%2Fmain/thermal-isolation?from=2026-07-07T10%3A00%3A00.000Z&to=2026-07-14T10%3A00%3A00.000Z");
   });
 
+  it.each([
+    ["thermal-isolation", api.cachedThermalIsolation],
+    ["moisture-response", api.cachedMoistureResponse],
+  ] as const)("rejects malformed heat-pump evidence in saved %s results", async (kind, loadComparison) => {
+    const result = {
+      houseId: "house/main", entries: [], insights: [],
+      methodology: { hvacExclusion: {
+        heatPumpCount: 1, usableHours: "unknown", confirmedActiveHours: 88,
+        possibleActiveHours: 22, unknownHours: 18, truncated: false,
+      } },
+    };
+    const response = {
+      apiVersion: "1.0", kind, houseId: result.houseId,
+      dataMode: "live", windowDays: 7, cutoff: "2026-08-08T00:00:00.000Z",
+      state: "ready", stale: false, result, artifact: null, job: null,
+    };
+    vi.mocked(fetch).mockResolvedValue({ ok: true, status: 200, json: async () => response } as Response);
+
+    await expect(loadComparison(result.houseId, { windowDays: 7, dataMode: "live" })).rejects.toThrow("expected a number");
+  });
+
   it("reads and refreshes the canonical durable comparison through v2", async () => {
     const response = {
       apiVersion: "1.0", kind: "thermal-isolation", houseId: "house/main",

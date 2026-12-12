@@ -6,7 +6,7 @@
     "apps/api/src/analytics/calendar-comparison/model.ts": [34, 22, 19],
     "apps/api/src/analytics/forecast/backtest.ts": [21],
     "apps/api/src/analytics/forecast/models.ts": [28],
-    "apps/api/src/analytics/heat-pump-evidence.ts": [24],
+    "apps/api/src/analytics/heat-pump-evidence.ts": [17],
     "apps/api/src/analytics/home-monitoring/insight-rules.ts": [16],
     "apps/api/src/analytics/home-monitoring/insights.ts": [27],
     "apps/api/src/analytics/home-monitoring/model.ts": [18],

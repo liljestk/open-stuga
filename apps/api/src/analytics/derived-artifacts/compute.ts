@@ -18,7 +18,6 @@ import type { HybridTelemetryReader } from "../../timeseries/read-facade.js";
 import { getHomePerformance } from "../home-performance/service.js";
 import {
   filterHeatPumpAffectedSampleMap,
-  InsufficientHeatPumpEvidenceError,
   loadHeatPumpExclusionWindow,
 } from "../heat-pump-evidence.js";
 import {
@@ -32,8 +31,8 @@ import { compareCodeUnits } from "../../text-order.js";
 const BOUNDARY_PADDING_MS = 2 * 3_600_000;
 
 export const DERIVED_ANALYTICS_ALGORITHM_VERSIONS = {
-  "thermal-isolation": "thermal-isolation-v2.2.0",
-  "moisture-response": "moisture-response-v2.2.0",
+  "thermal-isolation": "thermal-isolation-v2.3.0",
+  "moisture-response": "moisture-response-v2.3.0",
   "home-performance": HOME_PERFORMANCE_ALGORITHM_VERSION,
 } as const satisfies Record<DurableDerivedAnalyticsKind, string>;
 
@@ -166,16 +165,13 @@ export class DerivedAnalyticsComputer {
 
     const to = job.cutoff;
     const from = windowStart(to, house.timezone, job.windowDays);
-    const heatPumpWindow = loadHeatPumpExclusionWindow(
-      this.#database,
-      house.id,
+    const heatPumpWindow = loadHeatPumpExclusionWindow(this.#database, {
+      houseId: house.id,
       from,
       to,
-      this.#heatPumpConnectionIds(house.id),
-    );
-    if (heatPumpWindow.summary.evidenceState === "insufficient") {
-      throw new InsufficientHeatPumpEvidenceError();
-    }
+      configuredConnectionIds: this.#heatPumpConnectionIds(house.id),
+      coverage: "model",
+    });
     const metrics = job.kind === "thermal-isolation"
       ? ["temperature"] as const
       : ["temperature", "humidity"] as const;

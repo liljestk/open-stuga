@@ -170,20 +170,47 @@ describe("ThermalIsolationPanel", () => {
 
     const status = screen.getByRole("status");
     expect(status).toHaveTextContent("No thermal comparison is available yet");
-    expect(status).toHaveTextContent("Open sensor evidence below");
+    expect(status).toHaveTextContent("No eligible indoor temperature sensor was found");
     expect(screen.queryByText("Whole-Home isolation score")).toBeNull();
   });
 
-  it("explains a short usable segment without claiming there are no recordings", () => {
+  it("distinguishes paired readings from usable pump-off time and unknown pump status", () => {
     const limited = result();
     limited.entries[0]!.score = null;
     const evidence = limited.entries.find((entry) => entry.scope.type === "sensor")!;
     evidence.score = null;
     evidence.warnings = ["CALIBRATION_WINDOW_TOO_SHORT", "REQUIRES_24_HOURS"];
     evidence.quality.durationHours = 17.5;
+    limited.methodology.hvacExclusion = {
+      policy: "verified-heat-pump-off-v2",
+      evidenceState: "partial",
+      heatPumpCount: 1,
+      stateGapMinutes: 5,
+      paddingBeforeMinutes: 5,
+      paddingAfterMinutes: 30,
+      minimumClassifiedPercent: 0,
+      minimumUsablePercent: 0,
+      windowHours: 168,
+      classifiedPercent: 76.19,
+      verifiedOffHours: 28,
+      usableHours: 23,
+      excludedHours: 145,
+      confirmedActiveHours: 60,
+      possibleActiveHours: 40,
+      unknownHours: 40,
+      retainedSampleCount: 180,
+      excludedSampleCount: 350,
+      truncated: false,
+    };
     mocks.result = limited;
     render(<I18nProvider><ThermalIsolationPanel house={createDemoState().houses[0]!} units="metric" dataMode="real" /></I18nProvider>);
-    expect(screen.getByText("Usable heat-pump-off evidence: 17.5 h")).toBeInTheDocument();
+    const status = screen.getByRole("status");
+    expect(status).toHaveTextContent("17.5 h of paired indoor and outdoor readings");
+    expect(status).toHaveTextContent("A fit needs about 24 h in stretches of at least 2 h.");
+    expect(status).toHaveTextContent("23 h of usable pump-off time, 100 h with a pump on or running, and 40 h with unknown pump status.");
+
+    fireEvent.click(screen.getByText("Show sensor-level evidence (1)"));
+    expect(screen.getByText("17.5 h of usable paired readings")).toBeInTheDocument();
     expect(screen.getByText(/Gaps and excluded heat-pump periods can split/)).toBeInTheDocument();
     expect(screen.getByText(/Evidence period:/)).toBeInTheDocument();
   });

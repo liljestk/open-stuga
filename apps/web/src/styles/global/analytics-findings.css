@@ -44,8 +44,6 @@
 
 .isolation-evidence-state.demo { color: var(--action); background: var(--action-soft); }
 
-.isolation-evidence-state.empty { color: var(--yellow); background: var(--yellow-soft); }
-
 .isolation-house-summary { display: grid; grid-template-columns: minmax(220px, .72fr) minmax(0, 1.8fr); gap: 1px; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); background: var(--line); }
 
 .isolation-score-card { display: flex; align-items: center; gap: 13px; min-height: 122px; padding: 18px; background: linear-gradient(135deg, var(--panel), var(--panel-soft)); }
