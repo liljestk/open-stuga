@@ -237,6 +237,40 @@ describe("TwinDashboard opening-status layer", () => {
 });
 
 describe("TwinDashboard wind display controls", () => {
+  it.each([
+    ["plan", ".outdoor-shell-windward-edge"],
+    ["isometric", ".building-outdoor-windward-edge"],
+  ] as const)("labels and draws near-term FMI wind in the live %s view", async (viewMode, edgeSelector) => {
+    localStorage.removeItem("climate-twin-outdoor-panel");
+    const demo = createDemoState();
+    const house = {
+      ...demo.houses[0]!, location: { latitude: 60.17, longitude: 24.94 }, orientationDegrees: 0,
+    };
+    const now = Date.now();
+    const observedAt = new Date(now - 5 * 60_000).toISOString();
+    const forecastAt = new Date(now + 30 * 60_000).toISOString();
+    const weather = vi.spyOn(api, "houseWeather").mockResolvedValue({
+      houseId: house.id, location: house.location, provider: "fmi", attribution: "FMI open data",
+      fetchedAt: new Date(now).toISOString(), forecastIssuedAt: null, stale: false,
+      current: { timestamp: observedAt, temperatureC: 3.5 },
+      observationStation: null, warnings: [], unavailable: [],
+      forecast: [{ timestamp: forecastAt, windDirectionDegrees: 270, windSpeedMps: 4.2 }],
+    });
+    try {
+      const { container } = renderDashboard({ ...demo, houses: [house] }, "demo", false, viewMode);
+      fireEvent.click(screen.getByRole("button", { name: "Open live home view" }));
+      const outdoor = await screen.findByRole("complementary", { name: /Forecast wind from/ });
+      expect(within(outdoor).getByText(/Forecast wind ·/)).toBeTruthy();
+      expect(within(outdoor).getByText("4.2 m/s")).toBeTruthy();
+      expect(container.querySelector(edgeSelector)?.getAttribute("data-windward-edge")).toBe("left");
+      fireEvent.click(within(outdoor).getByRole("button", { name: "Hide Outside now details" }));
+      expect(screen.getByText("Forecast wind")).toBeTruthy();
+    } finally {
+      weather.mockRestore();
+      localStorage.removeItem("climate-twin-outdoor-panel");
+    }
+  });
+
   it("toggles and persists motion separately from outdoor UI extras", async () => {
     const animationKey = "stugu-home-map-animations-enabled";
     const extrasKey = "stugu-home-map-outdoor-extras-visible";

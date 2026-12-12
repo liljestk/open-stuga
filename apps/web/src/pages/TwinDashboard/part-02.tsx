@@ -5,7 +5,7 @@ import { clamp } from "../../domain";
 import { definitionFor, enabledDefinitions, measurementLabel } from "../../measurements";
 import { isEnergyDeviceSensor } from "../../energyDeviceMap";
 import { configuredSpatialMaxSampleAgeMs, configuredSpatialReplayMaxSampleAgeMs } from "../../spatial/freshness";
-import { createOutdoorBoundaryContext } from "../../outdoor/context";
+import { createOutdoorBoundaryContext, withForecastWind } from "../../outdoor/context";
 import { useHouseWeather } from "../../useHouseWeather";
 import type { OutdoorVisualizationState } from "../../components/OutdoorConditionsBadge";
 import { useSpatialLayers } from "../../spatial/useSpatialLayers";
@@ -43,12 +43,18 @@ export function useTwinDashboardPart02(context: ReturnType<typeof useTwinDashboa
       () => createOutdoorBoundaryContext(house, houseWeather.weather),
       [house, houseWeather.weather],
     );
+  const liveMapOutdoorContext = useMemo(
+      () => withForecastWind(house, houseWeather.error ? null : houseWeather.weather, {
+        current: outdoorContext, now: liveSpatialClockMs,
+      }),
+      [house, houseWeather.error, houseWeather.weather, outdoorContext, liveSpatialClockMs],
+    );
   const outdoor = useMemo<OutdoorVisualizationState>(() => ({
-      context: replayActive ? null : outdoorContext,
+      context: replayActive ? null : liveMapOutdoorContext,
       loading: !replayActive && houseWeather.loading,
-      unavailable: !replayActive && !houseWeather.loading && !outdoorContext
+      unavailable: !replayActive && !houseWeather.loading && !liveMapOutdoorContext
         && Boolean(houseWeather.error || houseWeather.weather),
-      refreshFailed: !replayActive && Boolean(outdoorContext && houseWeather.error),
+      refreshFailed: !replayActive && Boolean(liveMapOutdoorContext && houseWeather.error),
       hasLocation: Boolean(house.location),
       replayActive,
       timeZone: house.timezone,
@@ -60,7 +66,7 @@ export function useTwinDashboardPart02(context: ReturnType<typeof useTwinDashboa
           distanceKm: houseWeather.weather.observationStation.distanceKm,
         },
       } : {}),
-    }), [house.location, house.orientationDegrees, house.timezone, houseWeather.error, houseWeather.loading, houseWeather.weather, outdoorContext, replayActive]);
+    }), [house.location, house.orientationDegrees, house.timezone, houseWeather.error, houseWeather.loading, houseWeather.weather, liveMapOutdoorContext, replayActive]);
   useEffect(() => {
       if (replayActive) return;
       const update = () => setLiveSpatialClockMs(Date.now());

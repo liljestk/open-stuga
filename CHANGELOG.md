@@ -2,6 +2,11 @@
 
 All notable Stugu releases are recorded here.
 
+## 0.65.1
+
+- Highlight the windward edge in Live View using labelled forecast wind when the Finnish Meteorological Institute station has no wind direction.
+- **Upgrade impact:** No migrations or configuration changes.
+
 ## 0.65.0
 
 - Thermal isolation and moisture response can use verified heat-pump-off stretches even when the pump was active or its reports were missing for much of the selected period.

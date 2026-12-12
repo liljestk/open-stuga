@@ -9,6 +9,7 @@ import {
   windPathOnUnitPlan,
   windSourceVector,
   windwardPlanEdge,
+  withForecastWind,
 } from "./context";
 
 const house: House = {
@@ -140,5 +141,46 @@ describe("createOutdoorBoundaryContext", () => {
   it("returns null without a current observation", () => {
     expect(createOutdoorBoundaryContext(house, null)).toBeNull();
     expect(createOutdoorBoundaryContext(house, { ...weather(90), current: null })).toBeNull();
+  });
+});
+
+describe("withForecastWind", () => {
+  const timestamp = "2026-07-14T11:00:00.000Z";
+  const now = Date.parse("2026-07-14T10:43:00.000Z");
+  const forecast = [
+    { timestamp: "2026-07-14T10:00:00.000Z", windDirectionDegrees: 180, windSpeedMps: 3 },
+    { timestamp, windDirectionDegrees: 0, windSpeedMps: 4.2 },
+    { timestamp: "2026-07-14T12:00:00.000Z", windDirectionDegrees: 90, windSpeedMps: 6 },
+  ];
+
+  it("uses the nearest forecast wind and retains the actual observation and its time", () => {
+    const snapshot = { ...weather(), forecast };
+    const current = createOutdoorBoundaryContext(house, snapshot);
+
+    expect(withForecastWind(house, snapshot, { current, now })).toMatchObject({
+      observedAt: snapshot.current!.timestamp,
+      forecastWindAt: timestamp,
+      windFromDegrees: 0,
+      windwardEdge: "left",
+      conditions: { temperatureC: 3, windSpeedMps: 4.2 },
+    });
+    expect(current?.conditions.windSpeedMps).toBe(7);
+    expect(current?.windwardEdge).toBeNull();
+  });
+
+  it("uses forecast wind alone if no observation is available", () => {
+    expect(withForecastWind(house, { ...weather(), current: null, forecast }, { current: null, now }))
+      .toMatchObject({ observedAt: null, forecastWindAt: timestamp, conditions: forecast[1] });
+  });
+
+  it("keeps the existing context with observed wind, stale FMI weather, or distant forecasts", () => {
+    const snapshot = { ...weather(270), forecast };
+    const current = createOutdoorBoundaryContext(house, snapshot);
+    expect(withForecastWind(house, snapshot, { current, now })).toBe(current);
+    const partial = { ...weather(), forecast };
+    const withoutWind = createOutdoorBoundaryContext(house, partial);
+    expect(withForecastWind(house, { ...partial, stale: true }, { current: withoutWind, now })).toBe(withoutWind);
+    expect(withForecastWind(house, { ...partial, provider: "open-meteo" }, { current: withoutWind, now })).toBe(withoutWind);
+    expect(withForecastWind(house, partial, { current: withoutWind, now: now + 3 * 3_600_000 })).toBe(withoutWind);
   });
 });

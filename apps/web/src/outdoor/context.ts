@@ -11,7 +11,8 @@ export type PlanEdge = "top" | "right" | "bottom" | "left";
  */
 export interface OutdoorBoundaryContext {
   conditions: OutdoorConditions;
-  observedAt: string;
+  observedAt: string | null;
+  forecastWindAt?: string;
   stale: boolean;
   /** Meteorological bearing: the compass direction the wind comes from. */
   windFromDegrees: number | null;
@@ -127,6 +128,43 @@ export function createOutdoorBoundaryContext(
   const conditions = weather?.current;
   if (!conditions) return null;
   return createOutdoorBoundaryContextFromConditions(house, conditions, weather.stale);
+}
+
+const WIND_FORECAST_WINDOW_MS = 60 * 60_000;
+
+/** Wind for the live map only. Keep the observation's time and non-wind values. */
+export function withForecastWind(
+  house: House,
+  weather: HouseWeather | null,
+  { current, now }: { current: OutdoorBoundaryContext | null; now: number },
+): OutdoorBoundaryContext | null {
+  if (weather?.provider !== "fmi" || weather.stale || current?.windFromDegrees != null) return current;
+
+  let forecast: OutdoorConditions | undefined;
+  let nearest = Number.POSITIVE_INFINITY;
+  for (const point of weather.forecast) {
+    const distance = Math.abs(Date.parse(point.timestamp) - now);
+    if (distance <= WIND_FORECAST_WINDOW_MS && distance < nearest && Number.isFinite(point.windDirectionDegrees)) {
+      forecast = point;
+      nearest = distance;
+    }
+  }
+  if (!forecast) return current;
+
+  const {
+    windDirectionDegrees: _observedDirection, windSpeedMps: _observedSpeed, windGustMps: _observedGust, ...conditions
+  } = current?.conditions ?? { timestamp: forecast.timestamp };
+  const { windDirectionDegrees, windSpeedMps, windGustMps } = forecast;
+  return {
+    ...createOutdoorBoundaryContextFromConditions(house, {
+      ...conditions,
+      ...(windDirectionDegrees === undefined ? {} : { windDirectionDegrees }),
+      ...(windSpeedMps === undefined ? {} : { windSpeedMps }),
+      ...(windGustMps === undefined ? {} : { windGustMps }),
+    }),
+    observedAt: current?.observedAt ?? null,
+    forecastWindAt: forecast.timestamp,
+  };
 }
 
 export function createOutdoorBoundaryContextFromConditions(

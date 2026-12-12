@@ -91,7 +91,7 @@ export function boundaryDistance(point: Point, edge: PlanEdge, floor: Floor): nu
 
 export function windwardWindows(floor: Floor, outdoor?: OutdoorBoundaryContext | null): Array<Extract<PlanElement, { kind: "window" }>> {
   const edge = outdoor?.windwardEdge;
-  if (!edge || outdoor.stale || !outdoor.inwardVector || !isFiniteNumber(outdoor.conditions.windSpeedMps)) return [];
+  if (!edge || outdoor.stale || outdoor.forecastWindAt || !outdoor.inwardVector || !isFiniteNumber(outdoor.conditions.windSpeedMps)) return [];
   return (floor.planElements ?? []).filter((element) => element.kind === "window"
     && openingIsActive(element) && boundaryDistance(element.position, edge, floor) <= .15) as Array<Extract<PlanElement, { kind: "window" }>>;
 }
