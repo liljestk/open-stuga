@@ -83,7 +83,7 @@ export function OutdoorWindFlow2D({
           ))}
         </g>
       )}
-      {extrasVisible && windLabel && (
+      {extrasVisible && windLabel && !context.forecastWindAt && (
         <g
           className="outdoor-wind-label"
           transform={`translate(${geometry.source.x.toFixed(2)} ${geometry.source.y.toFixed(2)}) rotate(${geometry.labelRotation})`}

@@ -165,6 +165,12 @@ the latest durable outdoor observation at or before the replay cursor, including
 its complete canonical conditions and provenance. It never substitutes the
 current live snapshot for a historical observation.
 
+When an FMI observation lacks a wind direction, the live map can use the
+nearest forecast wind within one hour from a fresh snapshot. The map labels
+the wind as forecast and shows its valid time in the expanded outdoor panel.
+Temperature and humidity retain their own observation timestamp. Airflow and
+outdoor influence analyses continue to use observed conditions.
+
 This overlay is a structured external boundary condition only. It is not added
 as a synthetic indoor sensor, interpolation anchor, or measurement-history
 row. The current wall model does not identify an exterior envelope, openings,

@@ -24,6 +24,7 @@ import {
   formatOutdoorHumidity,
   formatOutdoorTemperature,
   formatOutdoorWindSpeed,
+  outdoorWindFromKey,
 } from "../OutdoorConditionsBadge";
 import { isRoofSpanningFireplace } from "../../architecturalGeometry";
 import { useMapInformationVisibility } from "../MapInformationToggle";
@@ -166,7 +167,7 @@ export function useBuildingScenePart01(context: { house: BuildingSceneProps["hou
       outdoorTemperature && t("outdoor.temperatureAria", { value: outdoorTemperature }),
       outdoorHumidity && t("outdoor.humidityAria", { value: outdoorHumidity }),
       outdoorWindSpeed && t("outdoor.windSpeedAria", { value: outdoorWindSpeed }),
-      outdoorWindDirection && t("outdoor.windFromAria", { value: outdoorWindDirection }),
+      outdoorWindDirection && t(outdoorWindFromKey(outdoorContext), { value: outdoorWindDirection }),
       outdoorWindwardSide && t("outdoor.windwardAria", { edge: outdoorWindwardSide }),
     ].filter(Boolean).join(". ");
   const outdoorShellWorld = outdoorContext ? (() => {

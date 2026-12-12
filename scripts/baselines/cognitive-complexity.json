@@ -129,7 +129,7 @@
     "apps/web/src/components/HeatPumpMarkers.tsx": [18, 16],
     "apps/web/src/components/HistoricalImportWizard.tsx": [21, 16],
     "apps/web/src/components/HouseLocationMap.tsx": [36],
-    "apps/web/src/components/OutdoorConditionsBadge.tsx": [26],
+    "apps/web/src/components/OutdoorConditionsBadge.tsx": [24],
     "apps/web/src/components/PropertyAreaMap/PropertyAreaMapView.tsx": [40, 21, 18, 18, 16],
     "apps/web/src/components/SensorAnalyticsChart.tsx": [113, 19],
     "apps/web/src/components/SpatialLayerLab.tsx": [16],

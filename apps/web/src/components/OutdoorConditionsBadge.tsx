@@ -71,8 +71,38 @@ function observedTime(timestamp: string, locale: string, timeZone: string): stri
   return formatInTimeZone(parsed, locale, timeZone, { timeStyle: "short" });
 }
 
+export function outdoorWindFromKey(context?: OutdoorBoundaryContext | null): TranslationKey {
+  return context?.forecastWindAt ? "outdoor.forecastWindFromAria" : "outdoor.windFromAria";
+}
+
+function outdoorWindReadout(
+  context: OutdoorBoundaryContext | null,
+  units: UnitSystem,
+  { locale, t }: ReturnType<typeof useI18n>,
+) {
+  const speed = formatOutdoorWindSpeed(context?.conditions.windSpeedMps, units, locale);
+  const gust = formatOutdoorWindSpeed(context?.conditions.windGustMps, units, locale);
+  const direction = context?.windFromDegrees != null && context.windFromCardinal
+    ? `${t(cardinalKey(context.windFromCardinal))} · ${decimal(context.windFromDegrees, locale, 0)}°`
+    : null;
+  const forecast = context?.forecastWindAt ? t("outdoor.forecastWind") : null;
+  return { speed, gust, direction, forecast };
+}
+
+function outdoorTimeReadout(
+  context: OutdoorBoundaryContext,
+  timeZone: string,
+  { locale, t }: ReturnType<typeof useI18n>,
+) {
+  return {
+    observation: context.observedAt && t("outdoor.observedAt", { time: observedTime(context.observedAt, locale, timeZone) }),
+    forecast: context.forecastWindAt && t("outdoor.forecastWindAt", { time: observedTime(context.forecastWindAt, locale, timeZone) }),
+  };
+}
+
 export function OutdoorConditionsBadge({ outdoor, units, showCompass = false }: OutdoorConditionsBadgeProps) {
-  const { locale, t } = useI18n();
+  const i18n = useI18n();
+  const { locale, t } = i18n;
   const { context } = outdoor;
   const title = t(outdoor.replayActive ? "outdoor.replayTitle" : "outdoor.title");
   const panelId = useId();
@@ -94,17 +124,12 @@ export function OutdoorConditionsBadge({ outdoor, units, showCompass = false }: 
 
   if (!outdoor.hasLocation) return null;
 
-  const outsideWind = context
-    ? formatOutdoorWindSpeed(context.conditions.windSpeedMps, units, locale)
-    : null;
-  const direction = context?.windFromDegrees === null || context?.windFromDegrees === undefined || context.windFromCardinal === null
-    ? null
-    : `${t(cardinalKey(context.windFromCardinal))} · ${decimal(context.windFromDegrees, locale, 0)}°`;
+  const { speed: outsideWind, gust: outsideGust, direction, forecast } = outdoorWindReadout(context, units, i18n);
   const collapsedWindSummary = [outsideWind, direction].filter(Boolean).join(" · ");
 
   if (collapsed) {
     return (
-      <aside id={panelId} className="outdoor-context-card collapsed" aria-label={[title, t("outdoor.collapsed"), collapsedWindSummary].filter(Boolean).join(". ")}>
+      <aside id={panelId} className="outdoor-context-card collapsed" aria-label={[title, t("outdoor.collapsed"), forecast, collapsedWindSummary].filter(Boolean).join(". ")}>
         <button
           type="button"
           className="outdoor-context-toggle"
@@ -116,7 +141,7 @@ export function OutdoorConditionsBadge({ outdoor, units, showCompass = false }: 
         >
           <Eye size={15} aria-hidden="true" />
           <span className="outdoor-collapsed-copy">
-            <strong>{title}</strong>
+            <strong>{forecast ?? title}</strong>
             {collapsedWindSummary && <small className="outdoor-collapsed-wind"><Wind size={13} aria-hidden="true" />{collapsedWindSummary}</small>}
           </span>
         </button>
@@ -172,7 +197,7 @@ export function OutdoorConditionsBadge({ outdoor, units, showCompass = false }: 
 
   const outsideTemperature = formatOutdoorTemperature(context.conditions.temperatureC, units, locale);
   const outsideHumidity = formatOutdoorHumidity(context.conditions.relativeHumidityPercent, locale);
-  const outsideGust = formatOutdoorWindSpeed(context.conditions.windGustMps, units, locale);
+  const times = outdoorTimeReadout(context, outdoor.timeZone, i18n);
   const temperatureColor = outdoor.conditionColors?.temperature;
   const humidityColor = outdoor.conditionColors?.humidity;
   const temperatureStyle = temperatureColor
@@ -188,7 +213,7 @@ export function OutdoorConditionsBadge({ outdoor, units, showCompass = false }: 
     outsideHumidity && t("outdoor.humidityAria", { value: outsideHumidity }),
     outsideWind && t("outdoor.windSpeedAria", { value: outsideWind }),
     outsideGust && t("outdoor.windGustAria", { value: outsideGust }),
-    direction && t("outdoor.windFromAria", { value: direction }),
+    direction && t(outdoorWindFromKey(context), { value: direction }),
     windwardSide && t("outdoor.windwardAria", { edge: windwardSide }),
   ].filter(Boolean).join(". ");
 
@@ -196,7 +221,7 @@ export function OutdoorConditionsBadge({ outdoor, units, showCompass = false }: 
     <aside id={panelId} className={`outdoor-context-card has-toggle ${context.stale ? "stale" : ""}`} aria-label={`${title}. ${accessibleSummary}`}>
       {collapseControl}
       <div className="outdoor-context-heading">
-        <span><strong>{title}</strong><small>{t("outdoor.observedAt", { time: observedTime(context.observedAt, locale, outdoor.timeZone) })}</small></span>
+        <span><strong>{title}</strong>{times.observation && <small>{times.observation}</small>}</span>
         {context.stale && <b>{t("outdoor.stale")}</b>}
       </div>
       <div className="outdoor-context-values">
@@ -204,6 +229,7 @@ export function OutdoorConditionsBadge({ outdoor, units, showCompass = false }: 
         {outsideHumidity && <span className={humidityColor ? "outdoor-condition-color outdoor-humidity-condition" : undefined} style={humidityStyle}><Droplets size={15} aria-hidden="true" /><b>{outsideHumidity}</b></span>}
         {(outsideWind || outsideGust || direction) && <span><Wind size={15} aria-hidden="true" /><b>{outsideWind ?? t("common.noData")}</b>{outsideGust && <small>{t("outdoor.gust", { value: outsideGust })}</small>}{direction && <small>{direction}</small>}</span>}
       </div>
+      {times.forecast && <p className="outdoor-boundary-note"><Wind size={14} aria-hidden="true" />{times.forecast}</p>}
       {orientationKnown && windwardSide && (
         <p className="outdoor-boundary-note"><Compass size={14} aria-hidden="true" />{t("outdoor.windwardEdge", { edge: windwardSide })}</p>
       )}
