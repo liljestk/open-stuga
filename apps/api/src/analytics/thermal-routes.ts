@@ -78,16 +78,13 @@ function outdoorTemperatures(
 function heatPumpWindow(
   context: ThermalAnalyticsRouteContext,
   house: House,
-  from: string,
-  to: string,
+  range: Pick<Parameters<typeof loadHeatPumpExclusionWindow>[1], "from" | "to" | "coverage">,
 ): HeatPumpExclusionWindow {
-  return loadHeatPumpExclusionWindow(
-    context.database,
-    house.id,
-    from,
-    to,
-    configuredHeatPumpConnectionIds(context.config.greeConnections, house.id),
-  );
+  return loadHeatPumpExclusionWindow(context.database, {
+    ...range,
+    houseId: house.id,
+    configuredConnectionIds: configuredHeatPumpConnectionIds(context.config.greeConnections, house.id),
+  });
 }
 
 function passiveIntervals(window: HeatPumpExclusionWindow) {
@@ -138,7 +135,7 @@ export function registerThermalAnalyticsRoutes(context: ThermalAnalyticsRouteCon
         }),
         outdoorTemperatures(context, house, from, to, signal),
       ]);
-      const window = heatPumpWindow(context, house, from, to);
+      const window = heatPumpWindow(context, house, { from, to });
       const filtered = filterHeatPumpAffectedSamples(indoorRead.records, window, HEAT_PUMP_SETTLE_MS);
       return runThermalSimulationAsync({
         houseId: house.id,
@@ -180,6 +177,7 @@ export function registerThermalAnalyticsRoutes(context: ThermalAnalyticsRouteCon
       if (sensors.length > 64) {
         throw new HttpError(422, "THERMAL_SCOPE_TOO_LARGE", "thermal isolation comparison supports at most 64 temperature sensors per request");
       }
+      const window = heatPumpWindow(context, house, { from, to, coverage: "model" });
       if (sensors.length === 0) {
         return runThermalIsolationIsolated({
           house,
@@ -188,6 +186,8 @@ export function registerThermalAnalyticsRoutes(context: ThermalAnalyticsRouteCon
           outdoorSamples: [],
           from,
           to,
+          hvacExclusion: window.summary,
+          ...passiveIntervals(window),
         }, signal);
       }
       const [outdoorRead, indoorReads] = await Promise.all([
@@ -209,7 +209,6 @@ export function registerThermalAnalyticsRoutes(context: ThermalAnalyticsRouteCon
         sensor.id,
         indoorReads[index]!.records,
       ]));
-      const window = heatPumpWindow(context, house, from, to);
       const filtered = filterHeatPumpAffectedSampleMap(indoorSamplesBySensor, window, HEAT_PUMP_SETTLE_MS);
       return runThermalIsolationIsolated({
         house,
@@ -275,7 +274,7 @@ export function registerThermalAnalyticsRoutes(context: ThermalAnalyticsRouteCon
         sensor.id,
         indoorReads[index]!.records,
       ]));
-      const window = heatPumpWindow(context, house, from, to);
+      const window = heatPumpWindow(context, house, { from, to, coverage: "model" });
       const filtered = filterHeatPumpAffectedSampleMap(indoorSamplesBySensor, window, HEAT_PUMP_SETTLE_MS);
       return runMoistureResponseIsolated({
         house,

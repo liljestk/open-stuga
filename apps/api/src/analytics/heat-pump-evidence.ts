@@ -10,12 +10,18 @@ export const MAX_HEAT_PUMP_STATE_GAP_MS = 5 * MINUTE_MS;
 const MAX_STATE_GAP_MS = MAX_HEAT_PUMP_STATE_GAP_MS;
 const PADDING_BEFORE_MS = 5 * MINUTE_MS;
 const PADDING_AFTER_MS = 30 * MINUTE_MS;
-const MIN_CLASSIFIED_PERCENT = 90;
-const MIN_USABLE_PERCENT = 50;
 /** No integration polls a heat pump faster than this; it bounds a read by the window length. */
 const FASTEST_POLL_MS = 5_000;
 
 type EvidenceClass = "off" | "confirmed-active" | "possible-active" | "unknown";
+type HeatPumpCoverage = "window" | "model";
+type ClassifiedInterval = PassiveInterval & { classification: EvidenceClass };
+
+const COVERAGE_MINIMUMS = {
+  window: { minimumClassifiedPercent: 90, minimumUsablePercent: 50 },
+  // The comparison models check the actual duration of paired observations.
+  model: { minimumClassifiedPercent: 0, minimumUsablePercent: 0 },
+} as const;
 
 interface EvidenceRow {
   connection_id: string;
@@ -51,15 +57,6 @@ export interface HeatPumpExclusionWindow {
 export interface ConfiguredHeatPumpConnection {
   id: string;
   houseId: string;
-}
-
-export class InsufficientHeatPumpEvidenceError extends Error {
-  readonly code = "HVAC_EVIDENCE_INSUFFICIENT";
-
-  constructor() {
-    super("Configured heat-pump evidence is insufficient for passive derived analytics");
-    this.name = "InsufficientHeatPumpEvidenceError";
-  }
 }
 
 export function configuredHeatPumpConnectionIds(
@@ -182,8 +179,8 @@ function pointClassSegments(
   points: readonly HeatPumpEvidencePoint[],
   fromMs: number,
   toMs: number,
-): Array<PassiveInterval & { classification: EvidenceClass }> {
-  const result: Array<PassiveInterval & { classification: EvidenceClass }> = [];
+): ClassifiedInterval[] {
+  const result: ClassifiedInterval[] = [];
   for (let index = 0; index < points.length; index += 1) {
     const point = points[index]!;
     const next = points[index + 1];
@@ -195,7 +192,7 @@ function pointClassSegments(
 }
 
 function classAt(
-  segments: readonly (PassiveInterval & { classification: EvidenceClass })[],
+  segments: readonly ClassifiedInterval[],
   index: number,
   time: number,
   absentClassification: EvidenceClass,
@@ -218,6 +215,19 @@ function houseClass(classes: readonly EvidenceClass[]): EvidenceClass {
   return "off";
 }
 
+function summaryProvenance(coverage: HeatPumpCoverage, windowMs: number) {
+  return {
+    policy: "verified-heat-pump-off-v2",
+    stateGapMinutes: 5,
+    paddingBeforeMinutes: 5,
+    paddingAfterMinutes: 30,
+    ...COVERAGE_MINIMUMS[coverage],
+    windowHours: hours(windowMs),
+    retainedSampleCount: 0,
+    excludedSampleCount: 0,
+  } as const;
+}
+
 export function buildHeatPumpExclusionWindow(input: {
   from: string;
   to: string;
@@ -225,11 +235,12 @@ export function buildHeatPumpExclusionWindow(input: {
   configuredConnectionIds?: readonly string[];
   points: readonly HeatPumpEvidencePoint[];
   truncated?: boolean;
+  coverage?: HeatPumpCoverage;
 }): HeatPumpExclusionWindow {
   const fromMs = finiteTime(input.from, "from");
   const toMs = finiteTime(input.to, "to");
   if (fromMs >= toMs) throw new RangeError("Heat-pump evidence range must be positive");
-  const windowMs = toMs - fromMs;
+  const coverage = input.coverage ?? "window";
   const connectionIds = [...new Set(input.connectionIds)].sort(compareCodeUnits);
   const configuredConnectionIds = new Set(
     input.configuredConnectionIds ?? connectionIds,
@@ -240,24 +251,16 @@ export function buildHeatPumpExclusionWindow(input: {
       toMs,
       passiveIntervals: [{ fromMs, toMs }],
       summary: {
-        policy: "verified-heat-pump-off-v2",
+        ...summaryProvenance(coverage, toMs - fromMs),
         evidenceState: "not-present",
         heatPumpCount: 0,
-        stateGapMinutes: 5,
-        paddingBeforeMinutes: 5,
-        paddingAfterMinutes: 30,
-        minimumClassifiedPercent: MIN_CLASSIFIED_PERCENT,
-        minimumUsablePercent: MIN_USABLE_PERCENT,
-        windowHours: hours(windowMs),
         classifiedPercent: 100,
-        verifiedOffHours: hours(windowMs),
+        verifiedOffHours: hours(toMs - fromMs),
         confirmedActiveHours: 0,
         possibleActiveHours: 0,
         unknownHours: 0,
-        usableHours: hours(windowMs),
+        usableHours: hours(toMs - fromMs),
         excludedHours: 0,
-        retainedSampleCount: 0,
-        excludedSampleCount: 0,
         truncated: false,
       },
     };
@@ -289,7 +292,7 @@ export function buildHeatPumpExclusionWindow(input: {
   }
   const ordered = [...boundaries].sort((left, right) => left - right);
   const indices = new Map(connectionIds.map((id) => [id, 0]));
-  const classified: Array<PassiveInterval & { classification: EvidenceClass }> = [];
+  const classified: ClassifiedInterval[] = [];
   for (let index = 0; index < ordered.length - 1; index += 1) {
     const start = ordered[index]!;
     const end = ordered[index + 1]!;
@@ -310,6 +313,27 @@ export function buildHeatPumpExclusionWindow(input: {
     else classified.push({ fromMs: start, toMs: end, classification });
   }
 
+  return summarizeHeatPumpWindow({
+    fromMs,
+    toMs,
+    classified,
+    coverage,
+    heatPumpCount: connectionIds.length,
+    truncated: Boolean(input.truncated),
+  });
+}
+
+function summarizeHeatPumpWindow(input: {
+  fromMs: number;
+  toMs: number;
+  classified: readonly ClassifiedInterval[];
+  coverage: HeatPumpCoverage;
+  heatPumpCount: number;
+  truncated: boolean;
+}): HeatPumpExclusionWindow {
+  const { fromMs, toMs, classified, coverage, heatPumpCount, truncated } = input;
+  const windowMs = toMs - fromMs;
+  const provenance = summaryProvenance(coverage, windowMs);
   const rawInWindow = (classification: EvidenceClass) => mergeIntervals(classified
     .filter((segment) => segment.classification === classification)
     .map((segment) => ({
@@ -321,7 +345,7 @@ export function buildHeatPumpExclusionWindow(input: {
   const unknown = rawInWindow("unknown");
   const verifiedOff = rawInWindow("off");
   const classifiedMs = duration(confirmedActive) + duration(possibleActive) + duration(verifiedOff);
-  const classifiedPercent = windowMs === 0 ? 0 : classifiedMs / windowMs * 100;
+  const classifiedPercent = classifiedMs / windowMs * 100;
 
   const paddedExclusions = mergeIntervals(classified
     .filter((segment) => segment.classification !== "off")
@@ -332,9 +356,9 @@ export function buildHeatPumpExclusionWindow(input: {
   const candidatePassive = complement(paddedExclusions, fromMs, toMs);
   const candidateUsableMs = duration(candidatePassive);
   const candidateUsablePercent = candidateUsableMs / windowMs * 100;
-  const meetsCoverage = !input.truncated
-    && classifiedPercent >= MIN_CLASSIFIED_PERCENT
-    && candidateUsablePercent >= MIN_USABLE_PERCENT;
+  const meetsCoverage = !truncated && candidateUsableMs > 0
+    && classifiedPercent >= provenance.minimumClassifiedPercent
+    && candidateUsablePercent >= provenance.minimumUsablePercent;
   const passiveIntervals = meetsCoverage ? candidatePassive : [];
   const usableMs = meetsCoverage ? candidateUsableMs : 0;
   const excludedMs = windowMs - usableMs;
@@ -343,19 +367,13 @@ export function buildHeatPumpExclusionWindow(input: {
     toMs,
     passiveIntervals,
     summary: {
-      policy: "verified-heat-pump-off-v2",
+      ...provenance,
       evidenceState: !meetsCoverage
         ? "insufficient"
         : excludedMs <= 1_000
           ? "complete"
           : "partial",
-      heatPumpCount: connectionIds.length,
-      stateGapMinutes: 5,
-      paddingBeforeMinutes: 5,
-      paddingAfterMinutes: 30,
-      minimumClassifiedPercent: MIN_CLASSIFIED_PERCENT,
-      minimumUsablePercent: MIN_USABLE_PERCENT,
-      windowHours: hours(windowMs),
+      heatPumpCount,
       classifiedPercent: round(classifiedPercent, 1),
       verifiedOffHours: hours(duration(verifiedOff)),
       confirmedActiveHours: hours(duration(confirmedActive)),
@@ -363,9 +381,7 @@ export function buildHeatPumpExclusionWindow(input: {
       unknownHours: hours(duration(unknown)),
       usableHours: hours(usableMs),
       excludedHours: hours(excludedMs),
-      retainedSampleCount: 0,
-      excludedSampleCount: 0,
-      truncated: Boolean(input.truncated),
+      truncated,
     },
   };
 }
@@ -387,11 +403,15 @@ export function appendEvidenceRun(series: HeatPumpEvidencePoint[], point: HeatPu
 
 export function loadHeatPumpExclusionWindow(
   database: ClimateDatabase,
-  houseId: string,
-  from: string,
-  to: string,
-  configuredConnectionIds: readonly string[],
+  options: {
+    houseId: string;
+    from: string;
+    to: string;
+    configuredConnectionIds: readonly string[];
+    coverage?: HeatPumpCoverage;
+  },
 ): HeatPumpExclusionWindow {
+  const { houseId, from, to, configuredConnectionIds, coverage = "window" } = options;
   const fromMs = finiteTime(from, "from");
   const toMs = finiteTime(to, "to");
   const queryFromMs = fromMs - PADDING_AFTER_MS - MAX_STATE_GAP_MS;
@@ -432,6 +452,7 @@ export function loadHeatPumpExclusionWindow(
     configuredConnectionIds,
     points: [...runs.values()].flat(),
     truncated,
+    coverage,
   });
 }
 

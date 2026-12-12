@@ -11,6 +11,7 @@ import { useMoistureResponse } from "../../data/analytics/useMoistureResponse";
 import { measurementScopeErrorCopy } from "../../data/analytics/measurementScopeError";
 import { DerivedArtifactNotices } from "../../components/DerivedArtifactNotices";
 import { RefreshButton } from "../../components/RefreshButton";
+import { PassiveComparisonEvidence } from "./PassiveComparisonEvidence";
 
 interface MoistureResponsePanelProps {
   house: House;
@@ -115,6 +116,7 @@ export function MoistureResponsePanel({ house, embedded = false, dataMode = "rea
 
   const houseEntry = result?.entries.find((entry) => entry.scope.type === "house") ?? null;
   const sensorEntries = result?.entries.filter((entry) => entry.scope.type === "sensor") ?? [];
+  const noResponse = houseEntry?.metrics.responseTimeHours === null;
   const entryById = useMemo(() => new Map(result?.entries.map((entry) => [entry.scope.id, entry]) ?? []), [result]);
 
   return <section className={`${embedded ? "analytics-tool-content" : "panel"} thermal-isolation-panel moisture-response-panel`} aria-label={embedded ? t("moisture.title") : undefined} aria-labelledby={embedded ? undefined : "moisture-response-title"}>
@@ -138,7 +140,19 @@ export function MoistureResponsePanel({ house, embedded = false, dataMode = "rea
     {loading && !result && <output className="isolation-loading">{t("derived.loading")}</output>}
     <DerivedArtifactNotices status={status} hasResult={Boolean(result)} canRefresh={canRefresh} />
     {error && <div className="isolation-error" role="alert"><TriangleAlert size={18} aria-hidden="true" /><div><strong>{t(errorCode === "MOISTURE_SCOPE_TOO_LARGE" ? "moisture.errorScope" : errorCode === "RANGE_TOO_LARGE" ? "moisture.errorRange" : "moisture.error")}</strong><p>{t(scopeError ?? (errorCode === "MOISTURE_SCOPE_TOO_LARGE" ? "moisture.errorScopeHelp" : errorCode === "RANGE_TOO_LARGE" ? "moisture.errorRangeHelp" : "moisture.errorHelp"), { action: t("derived.recalculate") })}</p></div></div>}
-    {houseEntry && <>
+    {noResponse && result && <PassiveComparisonEvidence
+      title="moisture.noRecordedData"
+      noSensorHelp="moisture.noSensor"
+      sensors={sensorEntries}
+      heatPump={result.methodology.hvacExclusion}
+    />}
+    {noResponse && sensorEntries.length > 0 && <details className="isolation-sensor-details">
+      <summary>{t("moisture.sensorDetails", { count: sensorEntries.length })}</summary>
+      <div className="isolation-unavailable-evidence"><ul>{sensorEntries.map((entry) => <li key={entry.scope.id}>
+        <strong>{entry.scope.label}</strong><p>{t("passiveComparison.sensorHours", { hours: numeric(entry.quality.durationHours, locale, 1) })}</p>
+      </li>)}</ul></div>
+    </details>}
+    {houseEntry && !noResponse && <>
       <div className="isolation-house-summary">
         <article className="isolation-score-card">
           <div className="isolation-score-icon"><Droplets size={19} aria-hidden="true" /></div>

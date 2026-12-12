@@ -10,7 +10,7 @@ export const schemasPart05 = {
             evidenceState: { enum: ["not-present", "complete", "partial", "insufficient"] },
             heatPumpCount: { type: "integer", minimum: 0 },
             stateGapMinutes: { const: 5 }, paddingBeforeMinutes: { const: 5 }, paddingAfterMinutes: { const: 30 },
-            minimumClassifiedPercent: { const: 90 }, minimumUsablePercent: { const: 50 },
+            minimumClassifiedPercent: { enum: [0, 90] }, minimumUsablePercent: { enum: [0, 50] },
             windowHours: { type: "number", minimum: 0 }, classifiedPercent: { type: "number", minimum: 0, maximum: 100 },
             verifiedOffHours: { type: "number", minimum: 0 }, confirmedActiveHours: { type: "number", minimum: 0 },
             possibleActiveHours: { type: "number", minimum: 0 }, unknownHours: { type: "number", minimum: 0 },

@@ -54,13 +54,12 @@ export async function thermalSimulation(
       ...withSignal(readSignal),
     }),
     complete: ({ indoor, outdoor }, completionSignal) => {
-      const heatPumpWindow = loadHeatPumpExclusionWindow(
-        database,
-        house.id,
+      const heatPumpWindow = loadHeatPumpExclusionWindow(database, {
+        houseId: house.id,
         from,
         to,
-        configuredHeatPumpConnectionIds(config.greeConnections, house.id),
-      );
+        configuredConnectionIds: configuredHeatPumpConnectionIds(config.greeConnections, house.id),
+      });
       const filtered = filterHeatPumpAffectedSamples(indoor[0]!.records, heatPumpWindow, 5 * 60_000);
       return runThermalSimulationAsync({
         houseId,
@@ -125,13 +124,13 @@ export async function thermalIsolation(
       ...withSignal(readSignal),
     }),
     complete: ({ indoor, outdoor }, completionSignal) => {
-      const heatPumpWindow = loadHeatPumpExclusionWindow(
-        database,
-        house.id,
+      const heatPumpWindow = loadHeatPumpExclusionWindow(database, {
+        houseId: house.id,
         from,
         to,
-        configuredHeatPumpConnectionIds(config.greeConnections, house.id),
-      );
+        configuredConnectionIds: configuredHeatPumpConnectionIds(config.greeConnections, house.id),
+        coverage: "model",
+      });
       const filtered = filterHeatPumpAffectedSampleMap(new Map(sensors.map((sensor, index) => [
         sensor.id,
         indoor[index]!.records,

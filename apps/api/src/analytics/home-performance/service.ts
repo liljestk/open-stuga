@@ -250,13 +250,12 @@ export async function getHomePerformance(
   const to = input.evaluatedAt;
   const from = new Date(Date.parse(to) - PERFORMANCE_DAYS * DAY_MS).toISOString();
   const recoveryFrom = new Date(Date.parse(to) - RECOVERY_DAYS * DAY_MS).toISOString();
-  const heatPumpWindow = loadHeatPumpExclusionWindow(
-    input.database,
-    input.house.id,
-    recoveryFrom,
+  const heatPumpWindow = loadHeatPumpExclusionWindow(input.database, {
+    houseId: input.house.id,
+    from: recoveryFrom,
     to,
-    input.heatPumpConnectionIds,
-  );
+    configuredConnectionIds: input.heatPumpConnectionIds,
+  });
   const projectedPoints = sensors.length * (
     pointCount(from, to, "1h") * (climateDefinitions.length + energyDefinitions.length)
     + pointCount(recoveryFrom, to, "15m") * climateDefinitions.length

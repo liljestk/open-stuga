@@ -12,6 +12,7 @@ import { useThermalIsolation } from "../../data/analytics/useThermalIsolation";
 import { measurementScopeErrorCopy } from "../../data/analytics/measurementScopeError";
 import { DerivedArtifactNotices } from "../../components/DerivedArtifactNotices";
 import { RefreshButton } from "../../components/RefreshButton";
+import { PassiveComparisonEvidence } from "./PassiveComparisonEvidence";
 
 interface ThermalIsolationPanelProps {
   house: House;
@@ -189,18 +190,23 @@ export function ThermalIsolationPanel({ house, units, dataMode, embedded = false
     <DerivedArtifactNotices status={status} hasResult={Boolean(result)} canRefresh={canRefresh} />
     {error && <div className="isolation-error" role="alert"><TriangleAlert size={18} aria-hidden="true" /><div><strong>{t(errorMessage.title)}</strong><p>{t(errorMessage.help, { action: t("derived.recalculate") })}</p>{technicalError && <details><summary>{t("bootstrap.technicalDetails")}</summary><code>{technicalError}</code></details>}</div></div>}
     {demoEstimate && <div className="isolation-evidence-state demo" role="status"><ShieldCheck size={18} aria-hidden="true" /><div><strong>{t("isolation.demoEvidence")}</strong><p>{t("isolation.demoEvidenceHelp")}</p></div></div>}
-    {noScore && <div className="isolation-evidence-state empty" role="status"><Thermometer size={18} aria-hidden="true" /><div><strong>{t("isolation.noRecordedData")}</strong><p>{t("isolation.noRecordedDataHelp")}</p></div></div>}
-    {noScore && result && houseEntry && <details className="isolation-sensor-details">
+    {noScore && result && <PassiveComparisonEvidence
+      title="isolation.noRecordedData"
+      noSensorHelp="isolation.reason.noSensor"
+      sensors={sensorEntries}
+      heatPump={result.methodology.hvacExclusion}
+    />}
+    {noScore && result && sensorEntries.length > 0 && <details className="isolation-sensor-details">
       <summary>{t("isolation.sensorDetails", { count: sensorEntries.length })}</summary>
       <div className="isolation-unavailable-evidence">
       <p>{t("isolation.evidenceRange", {
         from: new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short", timeZone: house.timezone }).format(new Date(result.from)),
         to: new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short", timeZone: house.timezone }).format(new Date(result.to)),
       })}</p>
-      {sensorEntries.length > 0 ? <ul>{sensorEntries.map((entry) => <li key={entry.scope.id}>
-        <strong>{entry.scope.label}</strong><p>{t("isolation.usableHours", { hours: numeric(entry.quality.durationHours, locale, 1) })}</p>
+      <ul>{sensorEntries.map((entry) => <li key={entry.scope.id}>
+        <strong>{entry.scope.label}</strong><p>{t("passiveComparison.sensorHours", { hours: numeric(entry.quality.durationHours, locale, 1) })}</p>
         {entry.score === null && <p>{t(evidenceReason(entry))}</p>}
-      </li>)}</ul> : <p>{t(evidenceReason(houseEntry))}</p>}
+      </li>)}</ul>
       </div>
     </details>}
     {houseEntry && !noScore && <>

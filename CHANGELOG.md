@@ -2,6 +2,12 @@
 
 All notable Stugu releases are recorded here.
 
+## 0.65.0
+
+- Thermal isolation and moisture response can use verified heat-pump-off stretches even when the pump was active or its reports were missing for much of the selected period.
+- When a comparison needs more evidence, it shows how much usable data it found and how much time the heat pump was on or its state was unknown.
+- **Upgrade impact:** The default comparisons recalculate automatically. Existing telemetry and settings are retained. The API reports zero for both comparison-wide minimum percentages because fit requirements now determine whether the usable data is sufficient.
+
 ## 0.64.0
 
 - Align analytics exports to the selected time interval. By default, cumulative energy meters report usage apportioned between meter readings, power is time-weighted, and each other measurement uses its own calculation.

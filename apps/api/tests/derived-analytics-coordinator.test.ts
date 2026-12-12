@@ -2,10 +2,19 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { SYSTEM_VERSION, type HeatPumpState, type ThermalIsolationResult } from "@climate-twin/contracts";
+import {
+  SYSTEM_VERSION,
+  type HeatPumpState,
+  type MeasurementSample,
+  type MoistureResponseResult,
+  type OutdoorTemperatureSample,
+  type ThermalIsolationResult,
+} from "@climate-twin/contracts";
+import { saturationVaporPressureOverWaterHpa } from "@climate-twin/spatial-layers";
 import { AnalyticsWorkLimiter } from "../src/analytics/work-limiter.js";
 import { DerivedAnalyticsCoordinator } from "../src/analytics/derived-artifacts/coordinator.js";
 import { canonicalWindowDays, lastCompleteDayCutoff } from "../src/analytics/derived-artifacts/compute.js";
+import { simulateThermalStep } from "../src/analytics/thermal/simulation.js";
 import { ClimateDatabase } from "../src/db.js";
 import { prepareMeasurementModeIdentity } from "../src/db/migrations/measurement-mode-identity.js";
 import { DataModeCoordinator } from "../src/demo/data-mode.js";
@@ -80,6 +89,43 @@ function heatPumpState(observedAt: string, power: boolean): HeatPumpState {
 }
 
 const fakeTelemetryReader = {} as HybridTelemetryReader;
+
+function passiveComparisonTelemetry(from: string): HybridTelemetryReader {
+  const indoor: MeasurementSample[] = [];
+  const outdoor: OutdoorTemperatureSample[] = [];
+  let indoorC = 21;
+  let indoorVaporHpa = 7.5;
+  const moistureMemory = Math.exp(-0.25 / 16);
+  for (let step = 0; step < 7 * 24 * 4; step += 1) {
+    const timestamp = new Date(Date.parse(from) + step * 900_000).toISOString();
+    const outdoorC = 9 + 3 * Math.sin(step / 19);
+    const outdoorVaporHpa = 6.3 + Math.sin(step / 13) + 0.4 * Math.cos(step / 23);
+    const indoorHumidity = indoorVaporHpa / saturationVaporPressureOverWaterHpa(indoorC) * 100;
+    const outdoorHumidity = outdoorVaporHpa / saturationVaporPressureOverWaterHpa(outdoorC) * 100;
+    const sample = { sensorId: "sensor-a", timestamp, source: "api", quality: "good" } as const;
+    indoor.push(
+      { ...sample, metric: "temperature", value: indoorC, canonicalUnit: "°C" },
+      { ...sample, metric: "humidity", value: indoorHumidity, canonicalUnit: "%" },
+    );
+    outdoor.push({
+      houseId: "home-a", locationKey: "test", temperatureC: outdoorC,
+      timestamp, source: "api", fetchedAt: timestamp, stationId: null, stationName: null,
+      conditions: { timestamp, temperatureC: outdoorC, relativeHumidityPercent: outdoorHumidity },
+    });
+    indoorC = simulateThermalStep(indoorC, outdoorC, 0.25, 30, 12);
+    indoorVaporHpa = moistureMemory * indoorVaporHpa + (1 - moistureMemory) * (4 + 0.6 * outdoorVaporHpa);
+  }
+  return {
+    measurementCoverage: async () => ({ records: [
+      { sensorId: "sensor-a", metric: "temperature" },
+      { sensorId: "sensor-a", metric: "humidity" },
+    ] }),
+    outdoorTemperatureHistory: async () => ({ records: outdoor }),
+    thermalMeasurementHistory: async ({ metrics }: { metrics: string[] }) => ({
+      records: indoor.filter((sample) => metrics.includes(sample.metric)),
+    }),
+  } as unknown as HybridTelemetryReader;
+}
 
 describe("durable derived analytics coordinator", () => {
   it("keeps thermal jobs and last-good results scoped across a verified restart and rollback", async () => {
@@ -461,67 +507,79 @@ describe("durable derived analytics coordinator", () => {
     reopened.close();
   });
 
-  it("keeps last-good when configured heat-pump evidence is insufficient", async () => {
+  it("reports missing pump history as insufficient in both saved comparisons", async () => {
     const db = database(":memory:");
     db.activateRealDataMode();
     const now = new Date("2026-08-08T12:00:00.000Z");
-    const input = {
-      kind: "thermal-isolation" as const,
-      houseId: "home-a",
-      dataMode: "live" as const,
-      windowDays: 7,
-    };
-    const baseline = new DerivedAnalyticsCoordinator(
-      db,
-      fakeTelemetryReader,
-      new AnalyticsWorkLimiter({ maxConcurrent: 1 }),
-      { now: () => now, compute: async () => result(now.toISOString()) },
-    );
-    baseline.refresh(input);
-    await baseline.drainOnce();
-    const lastGood = baseline.read<ThermalIsolationResult>(input);
+    try {
+      const coordinator = new DerivedAnalyticsCoordinator(
+        db, passiveComparisonTelemetry("2026-08-01T00:00:00Z"),
+        new AnalyticsWorkLimiter({ maxConcurrent: 1 }),
+        { now: () => now, heatPumpConnectionIds: () => ["connection-a"] },
+      );
+      for (const kind of ["thermal-isolation", "moisture-response"] as const) {
+        const input = { kind, houseId: "home-a", dataMode: "live", windowDays: 7 } as const;
+        coordinator.refresh(input);
+        expect(await coordinator.drainOnce()).toBe(true);
+        const saved = coordinator.read<ThermalIsolationResult | MoistureResponseResult>(input);
+        expect(saved).toMatchObject({
+          state: "ready",
+          stale: false,
+          result: { methodology: { hvacExclusion: {
+            evidenceState: "insufficient", verifiedOffHours: 0, unknownHours: 168,
+            usableHours: 0, retainedSampleCount: 0,
+          } } },
+        });
+        expect(saved.result?.entries.find((entry) => entry.scope.type === "house")?.calibrationStatus)
+          .toBe("insufficient-data");
+      }
+    } finally {
+      db.close();
+    }
+  });
 
-    new HeatPumpStateStore(db).record(heatPumpState("2026-08-07T12:00:00.000Z", false));
-    const telemetryReader = {
-      measurementCoverage: vi.fn(async () => ({
-        records: [{ sensorId: "sensor-a", metric: "temperature" }],
-      })),
-      outdoorTemperatureHistory: vi.fn(async () => ({ records: [] })),
-      thermalMeasurementHistory: vi.fn(async () => ({ records: [] })),
-    } as unknown as HybridTelemetryReader;
-    const insufficient = new DerivedAnalyticsCoordinator(
-      db,
-      telemetryReader,
-      new AnalyticsWorkLimiter({ maxConcurrent: 1 }),
-      {
-        now: () => now,
-        heatPumpConnectionIds: () => ["connection-a"],
-      },
-    );
-    expect(insufficient.read<ThermalIsolationResult>(input)).toMatchObject({
-      state: "idle",
-      stale: true,
-      artifact: { id: lastGood.artifact!.id },
-      result: { generatedAt: now.toISOString() },
-    });
-
-    insufficient.refresh(input);
-    expect(await insufficient.drainOnce()).toBe(true);
-    expect(telemetryReader.measurementCoverage).not.toHaveBeenCalled();
-    expect(insufficient.read<ThermalIsolationResult>(input)).toMatchObject({
-      state: "failed",
-      stale: true,
-      artifact: { id: lastGood.artifact!.id },
-      result: { generatedAt: now.toISOString() },
-      job: {
-        errorCode: "HVAC_EVIDENCE_INSUFFICIENT",
-        nextAttemptAt: null,
-        attemptCount: 1,
-      },
-    });
-    expect(db.db.prepare("SELECT COUNT(*) AS count FROM derived_analytics_artifacts").get())
-      .toEqual({ count: 1 });
-    db.close();
+  it("fits both seven-day comparisons using only verified stretches below the old coverage minimums", async () => {
+    const db = database(":memory:");
+    db.activateRealDataMode();
+    const from = "2026-08-01T00:00:00Z";
+    try {
+      const insert = db.db.prepare(`INSERT INTO heat_pump_state_history
+        (connection_id, house_id, observed_at, received_at, state_json)
+        VALUES ('connection-a', 'home-a', ?, ?, ?)`);
+      const offState = JSON.stringify({ available: true, power: false, compressorFrequencyHz: 0 });
+      for (let day = 0; day < 7; day += 1) {
+        for (let minute = 12 * 60; minute < 18 * 60; minute += 5) {
+          const timestamp = new Date(Date.parse(from) + (day * 24 * 60 + minute) * 60_000).toISOString();
+          insert.run(timestamp, timestamp, offState);
+        }
+      }
+      const coordinator = new DerivedAnalyticsCoordinator(
+        db, passiveComparisonTelemetry(from), new AnalyticsWorkLimiter({ maxConcurrent: 1 }),
+        { now: () => new Date("2026-08-08T12:00:00Z"), heatPumpConnectionIds: () => ["connection-a"] },
+      );
+      const scope = { houseId: "home-a", dataMode: "live", windowDays: 7 } as const;
+      const thermal = { ...scope, kind: "thermal-isolation" } as const;
+      const moisture = { ...scope, kind: "moisture-response" } as const;
+      for (const input of [thermal, moisture]) {
+        coordinator.refresh(input);
+        expect(await coordinator.drainOnce()).toBe(true);
+        expect(coordinator.read<ThermalIsolationResult | MoistureResponseResult>(input)).toMatchObject({
+          state: "ready",
+          result: { methodology: { hvacExclusion: {
+            evidenceState: "partial", classifiedPercent: 25, verifiedOffHours: 42, unknownHours: 126,
+            usableHours: 37.92, minimumClassifiedPercent: 0, minimumUsablePercent: 0,
+          } } },
+        });
+      }
+      const thermalResult = coordinator.read<ThermalIsolationResult>(thermal).result;
+      const moistureResult = coordinator.read<MoistureResponseResult>(moisture).result;
+      expect(thermalResult?.entries.find((entry) => entry.scope.type === "house")?.score)
+        .toEqual(expect.any(Number));
+      expect(moistureResult?.entries.find((entry) => entry.scope.type === "house")?.metrics.responseTimeHours)
+        .toEqual(expect.any(Number));
+    } finally {
+      db.close();
+    }
   });
 
   it("resets the retry budget for every forced refresh lifecycle", async () => {

@@ -307,8 +307,9 @@ export interface HvacExclusionSummary {
   stateGapMinutes: 5;
   paddingBeforeMinutes: 5;
   paddingAfterMinutes: 30;
-  minimumClassifiedPercent: 90;
-  minimumUsablePercent: 50;
+  /** Zero leaves sufficiency to the comparison model's paired evidence checks. */
+  minimumClassifiedPercent: 0 | 90;
+  minimumUsablePercent: 0 | 50;
   windowHours: number;
   classifiedPercent: number;
   verifiedOffHours: number;

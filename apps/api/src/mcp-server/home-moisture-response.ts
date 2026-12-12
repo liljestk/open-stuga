@@ -74,13 +74,13 @@ export async function homeMoistureResponse(
       ...withSignal(readSignal),
     }),
     complete: ({ indoor, outdoor }, completionSignal) => {
-      const heatPumpWindow = loadHeatPumpExclusionWindow(
-        database,
-        house.id,
+      const heatPumpWindow = loadHeatPumpExclusionWindow(database, {
+        houseId: house.id,
         from,
         to,
-        configuredHeatPumpConnectionIds(config.greeConnections, house.id),
-      );
+        configuredConnectionIds: configuredHeatPumpConnectionIds(config.greeConnections, house.id),
+        coverage: "model",
+      });
       const filtered = filterHeatPumpAffectedSampleMap(new Map(sensors.map((sensor, index) => [
         sensor.id,
         indoor[index]!.records,
